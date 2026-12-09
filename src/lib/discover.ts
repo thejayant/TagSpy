@@ -1,5 +1,6 @@
 import { fetchPublic } from "./fetcher";
 import { findIds, findPixelIds, findSegmentKeys } from "./ids";
+import { fetchViaRelay, refusedStatus, relayEndpoints } from "./relay";
 import { safeFetch } from "./url-safety";
 
 export interface FoundId {
@@ -21,7 +22,7 @@ const HEADERS = {
 const DIRECT_ID_HINT = "Enter the container or measurement ID directly instead (find it in the page source, or with Google Tag Assistant).";
 
 /** Explains non-OK page responses, recognizing bot-protection challenges we cannot (and should not) pass. */
-export function blockedMessage(response: Response, body: string): string {
+export function blockedMessage(response: Response, body: string, url?: string): string {
   const header = (name: string) => response.headers.get(name)?.toLowerCase() ?? "";
   const server = header("server");
   const vendor = header("cf-mitigated") || server.includes("cloudflare") || /just a moment|cf-chl|challenges\.cloudflare\.com/i.test(body) ? "Cloudflare"
@@ -31,10 +32,48 @@ export function blockedMessage(response: Response, body: string): string {
     : server.includes("sucuri") ? "Sucuri"
     : null;
   if (vendor && [403, 429, 503].includes(response.status)) {
-    return `${new URL(response.url || "https://site").hostname || "This website"} is protected by ${vendor} bot protection, which blocks automated page reads (HTTP ${response.status}). ${DIRECT_ID_HINT}`;
+    return `${new URL(url || response.url || "https://site").hostname || "This website"} is protected by ${vendor} bot protection, which blocks automated page reads (HTTP ${response.status}). ${DIRECT_ID_HINT}`;
   }
   if ([401, 403, 429].includes(response.status)) return `The website refused the request (HTTP ${response.status}); it may block automated or data-center traffic. ${DIRECT_ID_HINT}`;
   return `The website answered HTTP ${response.status}. ${DIRECT_ID_HINT}`;
+}
+
+export interface FetchedPage {
+  response: Response;
+  body: string;
+  finalUrl: string;
+  /** "relay" when a page relay answered because this server was refused. */
+  via: "direct" | "relay";
+}
+
+/**
+ * GETs a page directly; when the site refuses this server (bot protection, IP blocks, dropped connections) and page
+ * relays are configured, asks them instead. Returns the direct answer when no relay does better, so callers can still
+ * explain the refusal.
+ */
+export async function fetchPage(url: string, log: Log, options: { headers: HeadersInit; bytes: number; timeoutMs?: number; signal?: AbortSignal }): Promise<FetchedPage> {
+  const timeout = AbortSignal.timeout(options.timeoutMs ?? 15_000);
+  const signal = options.signal ? AbortSignal.any([timeout, options.signal]) : timeout;
+  const canRelay = relayEndpoints().length > 0;
+  let direct: FetchedPage;
+  try {
+    const page = await safeFetch(url, { headers: options.headers, signal }, { redirects: 5, bytes: options.bytes });
+    direct = { ...page, via: "direct" };
+    if (page.response.ok || !canRelay || !refusedStatus(page.response.status)) return direct;
+    log(`The website refused this server (HTTP ${page.response.status}); asking a page relay on another network`, "warn");
+  } catch (error) {
+    // Some sites drop connections from data-center IPs instead of answering; a relay may still get through.
+    if (!canRelay || options.signal?.aborted || (error instanceof Error && /private|reserved|not allowed|size limit/i.test(error.message))) throw error;
+    log(`Could not read the page directly (${error instanceof Error ? error.message : "network error"}); asking a page relay on another network`, "warn");
+    const relayed = await fetchViaRelay(url, log, options.signal);
+    if (!relayed) throw error;
+    log(`Relay ${relayed.relay} read the page`, "ok");
+    return { ...relayed, via: "relay" };
+  }
+  const relayed = await fetchViaRelay(url, log, options.signal);
+  if (!relayed) return direct;
+  log(`Relay ${relayed.relay} read the page`, "ok");
+  return { ...relayed, via: "relay" };
 }
 
 /**
@@ -53,11 +92,11 @@ export async function discoverIds(url: string, log: Log, want?: FoundId["kind"])
   };
 
   log(`GET ${url}`);
-  const page = await safeFetch(url, { headers: HEADERS, signal: AbortSignal.timeout(15_000) }, { redirects: 5, bytes: PAGE_BYTES });
+  const page = await fetchPage(url, log, { headers: HEADERS, bytes: PAGE_BYTES });
   if (!page.response.ok) {
     // Bot protection (Cloudflare, Akamai, …) usually blocks data-center IPs like ours outright. Tag IDs rarely change,
     // so a public archived copy of the page is a good stand-in. Nothing found there means the original error stands.
-    const message = blockedMessage(page.response, page.body);
+    const message = blockedMessage(page.response, page.body, page.finalUrl);
     log(`The website refused the request (HTTP ${page.response.status}); trying its latest public archived copy`, "warn");
     const archived = await fetchArchived(url, log);
     if (archived) add(archived.body, `archived copy from ${archived.date}`);
@@ -81,8 +120,11 @@ export async function discoverIds(url: string, log: Log, want?: FoundId["kind"])
     for (const script of scripts) {
       try {
         log(`Scanning script ${script.pathname}`);
-        const result = await safeFetch(script.toString(), { headers: HEADERS, signal: AbortSignal.timeout(10_000) }, { redirects: 3, bytes: SCRIPT_BYTES });
-        add(result.body, `script ${script.pathname}`);
+        // A site that refused this server refuses its scripts too, so read them the way the page was read.
+        const result = page.via === "relay"
+          ? await fetchViaRelay(script.toString(), () => {})
+          : await safeFetch(script.toString(), { headers: HEADERS, signal: AbortSignal.timeout(10_000) }, { redirects: 3, bytes: SCRIPT_BYTES });
+        if (result?.response.ok) add(result.body, `script ${script.pathname}`);
       } catch {
         /* one unreachable script should not stop discovery */
       }

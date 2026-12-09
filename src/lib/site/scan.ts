@@ -1,4 +1,5 @@
-import { blockedMessage, idsFromSource } from "../discover";
+import { blockedMessage, fetchPage, idsFromSource } from "../discover";
+import { fetchViaRelay, refusedStatus } from "../relay";
 import { envNumber } from "../env";
 import { safeFetch, safeFetchBytes } from "../url-safety";
 import { detect } from "./detect";
@@ -177,15 +178,18 @@ export async function scanSite(input: { url?: string; html?: string; baseUrl?: s
   let html = input.html ?? "";
   let finalUrl = input.url ?? input.baseUrl ?? "";
   let response: Response | null = null;
+  // True when the site refused this server and a page relay read the page; its own files are then read the same way.
+  let relayed = false;
   if (input.url) {
     log(`GET ${input.url}`);
-    const page = await safeFetch(input.url, { headers: HEADERS, signal: limit(15_000) }, { redirects: 5, bytes: 4_000_000 }).catch((error: Error & { cause?: { code?: string } }) => {
+    const page = await fetchPage(input.url, log, { headers: HEADERS, bytes: 4_000_000, signal }).catch((error: Error & { cause?: { code?: string } }) => {
       // Node reports network failures as a bare "fetch failed"; say what actually happened.
       const code = error.cause?.code ?? (error.name === "TimeoutError" ? "timed out" : null);
       if (error.message === "fetch failed" || error.name === "TimeoutError") throw new Error(`Could not connect to ${new URL(input.url!).hostname}${code ? ` (${code})` : ""}. The site may be down, or refusing connections from this server.`);
       throw error;
     });
-    if (!page.response.ok) throw new Error(blockedMessage(page.response, page.body));
+    if (!page.response.ok) throw new Error(blockedMessage(page.response, page.body, page.finalUrl));
+    relayed = page.via === "relay";
     html = page.body;
     finalUrl = page.finalUrl;
     response = page.response;
@@ -202,6 +206,12 @@ export async function scanSite(input: { url?: string; html?: string; baseUrl?: s
   const apex = finalUrl ? apexDomain(host) : "";
   const sameSite = (url: string) => { try { const h = new URL(url).hostname; return h === apex || h.endsWith(`.${apex}`); } catch { return false; } };
   const fetchable = (url: string) => { try { const h = new URL(url).hostname; return sameSite(url) || CODE_HOSTS.test(h); } catch { return false; } };
+
+  /** Retries a same-site file through the page relay when the site refused this server for the page too. */
+  const viaRelayIfRefused = async <T extends { response: Response; body: string }>(url: string, result: T): Promise<T | { response: Response; body: string }> => {
+    if (!relayed || result.response.ok || !refusedStatus(result.response.status) || !sameSite(url)) return result;
+    return (await fetchViaRelay(url, () => {}, signal)) ?? result;
+  };
 
   const live = !!(input.url || input.baseUrl);
   const dnsPromise: Promise<DnsInfo | null> = finalUrl && live ? lookupDns(host).catch(() => null) : Promise.resolve(null);
@@ -227,7 +237,7 @@ export async function scanSite(input: { url?: string; html?: string; baseUrl?: s
     // Running out of time reads fewer files than a normal scan would: count it as incomplete, like a failed fetch.
     if (remaining() < 8000) { failed++; return; }
     try {
-      const result = await safeFetch(url, { headers: { ...HEADERS, Accept: "*/*", Referer: finalUrl }, signal: limit(Math.min(12_000, remaining())) }, { redirects: 3, bytes: LIMITS.fileBytes });
+      const result = await viaRelayIfRefused(url, await safeFetch(url, { headers: { ...HEADERS, Accept: "*/*", Referer: finalUrl }, signal: limit(Math.min(12_000, remaining())) }, { redirects: 3, bytes: LIMITS.fileBytes }));
       if (!result.response.ok) { if (transient(result.response.status)) failed++; return; }
       if (/^\s*</.test(result.body.slice(0, 200))) return;
       jsBytes += result.body.length;
@@ -254,7 +264,7 @@ export async function scanSite(input: { url?: string; html?: string; baseUrl?: s
   const fetchStyle = async (url: string, depth = 0) => {
     if (css.length >= LIMITS.styles || remaining() < 6000) return;
     try {
-      const result = await safeFetch(url, { headers: { ...HEADERS, Accept: "text/css,*/*;q=0.1", Referer: finalUrl }, signal: limit(Math.min(10_000, remaining())) }, { redirects: 3, bytes: LIMITS.cssBytes });
+      const result = await viaRelayIfRefused(url, await safeFetch(url, { headers: { ...HEADERS, Accept: "text/css,*/*;q=0.1", Referer: finalUrl }, signal: limit(Math.min(10_000, remaining())) }, { redirects: 3, bytes: LIMITS.cssBytes }));
       if (!result.response.ok) { if (transient(result.response.status)) failed++; return; }
       css.push({ url, text: result.body });
       if (depth === 0) {

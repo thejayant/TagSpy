@@ -130,6 +130,8 @@ Every variable is optional, and a blank value counts as unset, so a dashboard fu
 - **Vercel**: import the repo, no settings needed. Without `DATABASE_URL` the database lives in `/tmp` (per-instance and short-lived). For lasting history and alerts, add a free Turso database (`DATABASE_URL=libsql://…`, `DATABASE_AUTH_TOKEN`) and `CRON_SECRET`; `vercel.json` then runs `/api/cron/watch` daily in place of the worker. Deep scans: set `DEEP_SCAN_ENABLED=true` (Chromium is downloaded once per instance; see [docs/site-dna-v3.md](docs/site-dna-v3.md)).
 - **Render (free plan)**: `render.yaml` sets it up (build `npm ci && npm run build`, start `npm start`). The free disk is ephemeral, so history and alerts reset on every deploy or restart, and background workers need a paid plan.
 
+**Sites behind bot protection.** Cloudflare and similar services often refuse whole hosting networks (Render, Vercel, AWS), so a website lookup can fail with HTTP 403 even though the tag IDs are public. When that happens TagSpy tries, in order: a page relay on another network (`FETCH_RELAY_URL` + `FETCH_RELAY_SECRET`; a free Supabase Edge Function or Cloudflare Worker, see [relay/README.md](relay/README.md)), then the page's latest Internet Archive copy, then asks the visitor for the ID or the page source.
+
 `APP_URL` falls back to the address the host assigns (`RENDER_EXTERNAL_URL` or `VERCEL_PROJECT_PRODUCTION_URL`).
 
 ## Design
