@@ -57,7 +57,7 @@ export function Section({ id, color, title, children }: { id: string; color: str
   );
 }
 
-const JUMPS: Array<[string, string]> = [["events", "Events"], ["google-tag", "Google tag"], ["data-collection", "Data collection"], ["signals", "Signals"]];
+const JUMPS: Array<[string, string]> = [["google-ads", "Google Ads"], ["events", "Events"], ["google-tag", "Google tag"], ["data-collection", "Data collection"], ["signals", "Signals"]];
 
 function ToggleChips({ items, label }: { items: Toggle[]; label: string }) {
   const on = items.filter((item) => item.on);
@@ -147,7 +147,7 @@ export function Ga4Report({ report, onWatch, onShare, onRefresh, refreshing }: {
         <div className="summary-id">
           <ProductGlyph kind="ga4" size="large" />
           <div>
-            <p className="eyebrow">Google Analytics 4 property</p>
+            <p className="eyebrow">{r.measurementId.startsWith("AW-") ? "Google Ads tag" : "Google Analytics 4 property"}</p>
             <h2 className="mono">{r.measurementId}</h2>
             <p className="muted">Library v{r.libraryVersion ?? "?"} · Read {formatDateTime(r.fetchedAt)}{r.requestedId !== r.measurementId ? ` · via ${r.requestedId}` : ""}</p>
           </div>
@@ -167,12 +167,14 @@ export function Ga4Report({ report, onWatch, onShare, onRefresh, refreshing }: {
         <div className="tile"><span>Library</span><strong>v{r.libraryVersion ?? "?"}</strong></div>
       </div>
       <nav className="jumpbar" aria-label="Sections">
-        {JUMPS.filter(([id]) => id !== "signals" || r.tagSignals.length).map(([id, label]) => <a key={id} href={`#${id}`}>{label}</a>)}
+        {JUMPS.filter(([id]) => (id !== "signals" || r.tagSignals.length) && (id !== "google-ads" || r.googleAds)).map(([id, label]) => <a key={id} href={`#${id}`}>{label}</a>)}
       </nav>
 
       {r.otherDestinations.length > 0 && (
-        <div className="note"><Icon name="info" className="sm" /> This Google tag also sends data to {r.otherDestinations.join(", ")}. Open one to see its settings.</div>
+        <div className="note"><Icon name="info" className="sm" /> This Google tag also sends data to {r.otherDestinations.map((id, index) => <span key={id}>{index ? ", " : ""}<a href={`/ga4?id=${encodeURIComponent(id)}`}>{id}</a></span>)}. Open one to see its settings.</div>
       )}
+
+      {r.googleAds && <GoogleAdsSection ads={r.googleAds} />}
 
       <Section id="events" color="orange" title="Events">
         <Row icon="auto_awesome" title="Enhanced measurement" description="Automatically measure interactions and content on your sites."
@@ -339,5 +341,32 @@ export function Ga4Report({ report, onWatch, onShare, onRefresh, refreshing }: {
         <div className="note"><Icon name="help" className="sm" /> The tag also contains compiled rules this version doesn&apos;t visualize yet: <code>{r.unrecognized.join(", ")}</code></div>
       )}
     </div>
+  );
+}
+
+/** Google Ads settings compiled into the same Google tag: conversions defined by URL, enhanced conversions and links. */
+function GoogleAdsSection({ ads }: { ads: NonNullable<Report["googleAds"]> }) {
+  const link = (id: string) => <a key={id} href={`/ga4?id=${encodeURIComponent(id)}`}><code>{id}</code></a>;
+  return (
+    <Section id="google-ads" color="blue" title="Google Ads">
+      <Row icon="campaign" title="Google Ads accounts" description="Conversion IDs this tag reports to." side={<span className="badge">{ads.accounts.length}</span>}>
+        <div className="list-rows">{ads.accounts.map((id) => <div className="list-row" key={id}><Icon name="campaign" className="sm" /><code>{id}</code></div>)}</div>
+      </Row>
+      <Row icon="flag" title="URL-based conversions" description="Conversions defined in Google Ads by page URL. Every matching page view counts as a conversion."
+        side={<span className="badge badge-primary">{ads.conversionRules.length ? `${ads.conversionRules.length} rules` : "None"}</span>}>
+        {ads.conversionRules.length ? <div className="list-rows">{ads.conversionRules.map((rule, index) => <div className="list-row" key={index}><Icon name="flag" className="sm" /><span className="mono small">{rule}</span></div>)}</div> : undefined}
+      </Row>
+      <Row icon="contact_page" title="Enhanced conversions" description="User-provided data (hashed) the tag collects to match conversions."
+        toggle={ads.enhancedConversions?.enabled ?? false}
+        chips={ads.enhancedConversions ? <><span className="chip">{ads.enhancedConversions.automatic ? "Automatic collection" : "Manual / code"}</span>{ads.enhancedConversions.fields.map((field) => <span className="chip" key={field}>{field}</span>)}</> : undefined} />
+      <Row icon="hub" title="Linked GA4 properties" description="GA4 properties sending Google Ads link signals through this tag." side={<span className="badge">{ads.linkedProperties.length}</span>}>
+        {ads.linkedProperties.length ? <div className="list-rows">{ads.linkedProperties.map((id) => <div className="list-row" key={id}><Icon name="analytics" className="sm" />{link(id)}</div>)}</div> : undefined}
+      </Row>
+      {ads.merchantCenter.length > 0 && (
+        <Row icon="shopping_cart" title="Merchant Center" description="Merchant Center accounts receiving data from this tag." side={<span className="badge">{ads.merchantCenter.length}</span>}>
+          <div className="list-rows">{ads.merchantCenter.map((id) => <div className="list-row" key={id}><Icon name="shopping_cart" className="sm" /><code>{id}</code></div>)}</div>
+        </Row>
+      )}
+    </Section>
   );
 }

@@ -1,8 +1,10 @@
 import { z } from "zod";
 import { formatBytes } from "@/lib/compiled";
-import { discoverIds, ga4IdsFromContainers, idsFromSource, pixelIdsFromContainers, segmentKeysFromContainers, type FoundId } from "@/lib/discover";
+import { discoverIds, fetchPage, ga4IdsFromContainers, idsFromSource, pixelIdsFromContainers, segmentKeysFromContainers, tagSetupNotes, type FoundId } from "@/lib/discover";
 import { rateLimited } from "@/lib/http";
-import { parseInput } from "@/lib/ids";
+import { findIds, parseInput } from "@/lib/ids";
+import { inspectOpenAi, openAiSourcesFromContainers } from "@/lib/openai/inspect";
+import { OPENAI_PIXEL_ID } from "@/lib/openai/parse";
 import { inspectGa4, inspectGtm, inspectMeta, inspectSegment, inspectSite } from "@/lib/service";
 
 export const dynamic = "force-dynamic";
@@ -11,7 +13,7 @@ export const maxDuration = 60;
 
 /** `input` is an ID or URL; `html` is page source pasted by the user when a site blocks automated reads. */
 const Body = z.object({
-  mode: z.enum(["ga4", "gtm", "meta", "segment", "site"]),
+  mode: z.enum(["ga4", "gtm", "meta", "segment", "site", "openai"]),
   input: z.string().min(1).max(2048).optional(),
   html: z.string().min(1).max(8_000_000).optional(),
   fresh: z.boolean().optional(),
@@ -22,7 +24,7 @@ type Event =
   | { type: "choices"; ids: FoundId[] }
   /** Every ID discovered along the way, so the client can link the site's GA4, GTM and Meta views together. */
   | { type: "found"; ids: string[] }
-  | { type: "result"; kind: "ga4" | "gtm" | "meta" | "segment" | "site"; id: string; model: unknown; changes: unknown[] }
+  | { type: "result"; kind: "ga4" | "gtm" | "meta" | "segment" | "site" | "openai"; id: string; model: unknown; changes: unknown[] }
   | { type: "error"; message: string };
 
 /** Streams NDJSON progress lines, then either a result, a list of IDs to choose from, or an error. */
@@ -79,12 +81,46 @@ export async function POST(request: Request) {
         if (report.page.trackingIds.length) send({ type: "found", ids: report.page.trackingIds });
         send({ type: "result", kind: "site", id: report.host, model: report, changes });
       };
+      // OpenAI pixel: read the page (and the GTM containers it loads) for oaiq installs, then each pixel's public config.
+      const scanOpenAi = async () => {
+        const raw = (input ?? "").trim();
+        if (!html && OPENAI_PIXEL_ID.test(raw) && !/^GTM-/i.test(raw)) {
+          const report = await inspectOpenAi(raw, { pixelIds: [raw], sources: [], scanned: [] }, log, { fresh });
+          send({ type: "result", kind: "openai", id: raw, model: report, changes: [] });
+          return;
+        }
+        let code = html ?? "";
+        let target = "pasted page source";
+        const containers: string[] = [];
+        if (!html) {
+          const parsed = parseInput(raw);
+          if (parsed.type === "id") {
+            if (parsed.kind !== "GTM") throw new Error(`${parsed.id} is not an OpenAI pixel ID, a GTM container or a website.`);
+            containers.push(parsed.id);
+            target = parsed.id;
+          } else {
+            target = new URL(parsed.url).hostname;
+            log(`Resolving ${target}`);
+            code = (await fetchPage(parsed.url, log)).body;
+          }
+        } else log(`Scanning ${formatBytes(new TextEncoder().encode(html).length)} of pasted page source`);
+        if (code) containers.push(...findIds(code).gtm);
+        const fromGtm = await openAiSourcesFromContainers(containers, log);
+        const scanned = [...(code ? [html ? "the pasted source" : "the page HTML"] : []), ...[...new Set(containers)].slice(0, 4)];
+        const report = await inspectOpenAi(target, { sources: [...(code ? [{ where: html ? "Pasted page source" : "Page HTML", code }] : []), ...fromGtm.sources], templates: fromGtm.templates, scanned }, log, { fresh });
+        send({ type: "found", ids: [...new Set(containers)] });
+        send({ type: "result", kind: "openai", id: target, model: report, changes: [] });
+      };
+      if (mode === "openai") {
+        try { await scanOpenAi(); } catch (error) { send({ type: "error", message: error instanceof Error ? error.message : "Something went wrong." }); } finally { try { controller.close(); } catch { /* cancelled */ } }
+        return;
+      }
       if (mode === "site") {
         try { await scanWebsite(); } catch (error) { send({ type: "error", message: error instanceof Error ? error.message : "Something went wrong." }); } finally { try { controller.close(); } catch { /* cancelled */ } }
         return;
       }
       const WANT = { gtm: "GTM", meta: "META", segment: "SEGMENT" } as const;
-      const wanted = (item: FoundId) => (mode === "ga4" ? item.kind === "GA4" || item.kind === "GT" : item.kind === WANT[mode]);
+      const wanted = (item: FoundId) => (mode === "ga4" ? item.kind === "GA4" || item.kind === "GT" || item.kind === "AW" : item.kind === WANT[mode]);
       const fromContainers = mode === "meta" ? pixelIdsFromContainers : mode === "segment" ? segmentKeysFromContainers : ga4IdsFromContainers;
       const noun = { ga4: "GA4 Google tag", gtm: "Google Tag Manager container", meta: "Meta Pixel", segment: "Segment source" }[mode];
       const fromFound = async (found: FoundId[], where: string) => {
@@ -99,13 +135,14 @@ export async function POST(request: Request) {
       try {
         if (html) {
           log(`Scanning ${formatBytes(new TextEncoder().encode(html).length)} of pasted page source`);
+          for (const line of tagSetupNotes(html)) log(line);
           await fromFound(idsFromSource(html), "the pasted source");
           return;
         }
         const target = parseInput(input!);
         if (target.type === "id") {
-          const kindNoun = { GTM: "a Tag Manager container", GA4: "a GA4 Google tag", GT: "a Google tag", META: "a Meta Pixel ID", SEGMENT: "a Segment write key" }[target.kind];
-          const tab = { GTM: "Tag Manager", GA4: "GA4", GT: "GA4", META: "Meta Pixel", SEGMENT: "Segment" }[target.kind];
+          const kindNoun = { GTM: "a Tag Manager container", GA4: "a GA4 Google tag", GT: "a Google tag", AW: "a Google Ads tag", META: "a Meta Pixel ID", SEGMENT: "a Segment write key" }[target.kind];
+          const tab = { GTM: "Tag Manager", GA4: "GA4", GT: "GA4", AW: "GA4", META: "Meta Pixel", SEGMENT: "Segment" }[target.kind];
           if (target.kind === "GTM" && mode !== "gtm") {
             log(`${target.id} is a container — looking for the ${noun} it loads`);
             const ids = await fromContainers([target.id], log);

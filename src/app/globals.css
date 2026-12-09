@@ -576,6 +576,9 @@ button.tile:hover { transform: translateY(-3px); border-color: color-mix(in srgb
 .sidebar { padding: 16px 12px; display: flex; flex-direction: column; gap: 4px; }
 .sidebar-card { display: flex; align-items: center; gap: 12px; padding: 6px 8px 18px; margin-bottom: 6px; border-bottom: 1px solid var(--separator); }
 .sidebar-card .app-icon { width: 44px; height: 44px; border-radius: 14px; }
+/* A scanned site's own favicon: neutral light tile so dark and transparent icons stay visible in both themes. */
+.app-icon.site-favicon { --tone: var(--slate); background: #fff; overflow: hidden; }
+.app-icon.site-favicon img { width: 36px; height: 36px; object-fit: contain; border-radius: 8px; }
 .sidebar-card .app-icon .ms { font-size: 24px; }
 .sidebar-card strong { display: block; font-family: var(--mono); font-size: 14px; font-weight: 600; }
 .sidebar-card small { color: var(--label-2); font-size: 12px; }

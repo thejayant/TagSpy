@@ -1,10 +1,11 @@
 import { fetchPublic } from "./fetcher";
-import { findIds, findPixelIds, findSegmentKeys } from "./ids";
+import { VENDORS } from "./gtm/catalog";
+import { detectTagGateway, findIds, findPixelIds, findSegmentKeys, type TagGateway } from "./ids";
 import { safeFetch } from "./url-safety";
 
 export interface FoundId {
   id: string;
-  kind: "GTM" | "GA4" | "GT" | "META" | "SEGMENT";
+  kind: "GTM" | "GA4" | "GT" | "AW" | "META" | "SEGMENT";
   via: string;
 }
 
@@ -37,6 +38,16 @@ export function blockedMessage(response: Response, body: string): string {
   return `The website answered HTTP ${response.status}. ${DIRECT_ID_HINT}`;
 }
 
+/** Reads a page's HTML (redirects and private networks checked), explaining bot-protection blocks. */
+export async function fetchPage(url: string, log: Log): Promise<{ body: string; finalUrl: string }> {
+  log(`GET ${url}`);
+  const page = await safeFetch(url, { headers: HEADERS, signal: AbortSignal.timeout(15_000) }, { redirects: 5, bytes: PAGE_BYTES });
+  if (!page.response.ok) throw new Error(blockedMessage(page.response, page.body));
+  if (page.finalUrl !== url) log(`Redirected to ${page.finalUrl}`);
+  log(`Read ${Math.round(page.body.length / 1024)} KB of HTML`);
+  return { body: page.body, finalUrl: page.finalUrl };
+}
+
 /**
  * Finds the GTM containers and Google tags a website loads, by reading its HTML and a few of its
  * first-party scripts. Every URL (including redirects) is checked against private/reserved networks.
@@ -50,15 +61,18 @@ export async function discoverIds(url: string, log: Log, want?: FoundId["kind"])
     for (const id of ids.gtm) if (!found.has(id)) found.set(id, { id, kind: "GTM", via });
     for (const id of ids.ga4) if (!found.has(id)) found.set(id, { id, kind: "GA4", via });
     for (const id of ids.gt) if (!found.has(id)) found.set(id, { id, kind: "GT", via });
+    for (const id of ids.aw) if (!found.has(id)) found.set(id, { id, kind: "AW", via });
   };
 
-  log(`GET ${url}`);
-  const page = await safeFetch(url, { headers: HEADERS, signal: AbortSignal.timeout(15_000) }, { redirects: 5, bytes: PAGE_BYTES });
-  if (!page.response.ok) throw new Error(blockedMessage(page.response, page.body));
+  const page = await fetchPage(url, log);
   const finalUrl = page.finalUrl;
-  if (finalUrl !== url) log(`Redirected to ${finalUrl}`);
-  log(`Read ${Math.round(page.body.length / 1024)} KB of HTML`);
   add(page.body, "page HTML");
+  for (const line of tagSetupNotes(page.body)) log(line);
+  const gateway = detectTagGateway(page.body);
+  if (gateway) {
+    log(`${gatewayLabel(gateway)}: ${gateway.ids.join(", ")} ${gateway.ids.length === 1 ? "loads" : "load"} from the site's own domain, not googletagmanager.com`);
+    for (const id of gateway.ids) { const item = found.get(id); if (item) item.via = gatewayLabel(gateway); }
+  }
 
   // Scan first-party scripts when the page itself has nothing, or not the kind of ID being looked for
   // (Segment write keys usually live in bundled JavaScript rather than the HTML).
@@ -84,13 +98,38 @@ export async function discoverIds(url: string, log: Log, want?: FoundId["kind"])
 /** IDs referenced in page source the user copied from their own browser (for sites that block automated reads). */
 export function idsFromSource(html: string, via = "pasted page source"): FoundId[] {
   const ids = findIds(html);
+  const gateway = detectTagGateway(html);
+  const label = gateway ? `${via}, ${gatewayLabel(gateway)}` : via;
   return [
-    ...ids.gtm.map((id) => ({ id, kind: "GTM" as const, via })),
-    ...ids.ga4.map((id) => ({ id, kind: "GA4" as const, via })),
-    ...ids.gt.map((id) => ({ id, kind: "GT" as const, via })),
+    ...ids.gtm.map((id) => ({ id, kind: "GTM" as const, via: gateway?.ids.includes(id) ? label : via })),
+    ...ids.ga4.map((id) => ({ id, kind: "GA4" as const, via: gateway?.ids.includes(id) ? label : via })),
+    ...ids.gt.map((id) => ({ id, kind: "GT" as const, via: gateway?.ids.includes(id) ? label : via })),
+    ...ids.aw.map((id) => ({ id, kind: "AW" as const, via: gateway?.ids.includes(id) ? label : via })),
     ...findPixelIds(html).map((id) => ({ id, kind: "META" as const, via })),
     ...findSegmentKeys(html).map((id) => ({ id, kind: "SEGMENT" as const, via })),
   ];
+}
+
+const OTHER_TAG_MANAGERS = new Set(["Tealium iQ", "Adobe Experience Platform Tags", "Piwik PRO Tag Manager", "Matomo Tag Manager", "Ensighten", "Commanders Act", "Segment"]);
+
+/**
+ * Tag setup worth reporting while looking for IDs: other tag managers on the page (their tags are not in a GTM
+ * container) and GTM served from the site's own tagging server (server-side GTM / Stape custom loaders).
+ */
+export function tagSetupNotes(html: string): string[] {
+  const notes: string[] = [];
+  for (const vendor of VENDORS.filter((item) => OTHER_TAG_MANAGERS.has(item.name) && item.pattern.test(html))) {
+    const ids = vendor.idPattern ? [...new Set([...html.matchAll(vendor.idPattern)].map((match) => match.slice(1).find(Boolean)).filter(Boolean))] : [];
+    notes.push(`Also uses ${vendor.name}${ids.length ? ` (${ids.slice(0, 3).join(", ")})` : ""}: its tags are managed outside Google Tag Manager`);
+  }
+  const hosts = [...new Set([...html.matchAll(/https?:\/\/([a-z0-9.-]+)\/gtm\.js\?id=GTM-/gi)].map((match) => match[1].toLowerCase()).filter((host) => host !== "www.googletagmanager.com"))];
+  for (const host of hosts) notes.push(`Server-side GTM: the container loads from ${host}, the site's own tagging server`);
+  return notes;
+}
+
+/** "Google tag gateway at /metrics/" — how a first-party-served tag is described in logs and ID sources. */
+export function gatewayLabel(gateway: TagGateway): string {
+  return gateway.path ? `Google tag gateway at ${gateway.path}` : "Google tag gateway";
 }
 
 /** GA4 measurement IDs configured inside GTM containers (Google tag / GA4 tags). */

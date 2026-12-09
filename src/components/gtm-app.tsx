@@ -7,15 +7,16 @@ import { SUPPORT_URL } from "@/lib/features";
 import type { GtmContainer, GtmTag, TypeCount } from "@/lib/gtm/types";
 import { Icon, ProductGlyph, RelatedLinks, SiteFooter, SiteHeader, formatDateTime, useShare, useSiteContext, SoonBadge } from "./chrome";
 import { GtmDrawer, TagIcon, TriggerIcon, VariableIcon, type DrawerItem } from "./gtm-drawer";
+import { Ga4Report } from "./ga4-report";
 import { DiffList, HistoryPanel } from "./history";
 import { SearchPanel, useInspect } from "./inspect";
 import { SupportNudge } from "./support";
 import { useToast } from "./toast";
 import { WatchDialog } from "./watch-dialog";
 
-type View = "overview" | "tags" | "triggers" | "variables" | "history";
+type View = "overview" | "tags" | "triggers" | "variables" | "google" | "history";
 type Flag = "paused" | "active" | "unused" | "noTrigger" | "user" | null;
-const VIEWS: View[] = ["overview", "tags", "triggers", "variables", "history"];
+const VIEWS: View[] = ["overview", "tags", "triggers", "variables", "google", "history"];
 type Entries = Parameters<typeof DiffList>[0]["entries"];
 
 /** True when the window is wide enough to dock the inspector next to the list. */
@@ -40,7 +41,7 @@ export function GtmApp({ initialId, initialView, guide }: { initialId?: string; 
   }, [initialId, run]);
 
   if (container) {
-    const view = initialView === "stats" ? "overview" : initialView === "versions" ? "history" : initialView;
+    const view = initialView === "stats" ? "overview" : initialView === "versions" ? "history" : initialView === "settings" ? "google" : initialView;
     return <Workspace key={container.id} container={container} changes={(state.result?.changes ?? []) as Entries} refreshing={state.status === "running"}
       initialView={VIEWS.includes(view as View) ? (view as View) : "tags"}
       onRefresh={() => run(container.id, { fresh: true })}
@@ -100,6 +101,7 @@ function Workspace({ container: c, changes, refreshing, initialView, onRefresh, 
     ["tags", "Tags", "sell", c.tags.length, "g-blue"],
     ["triggers", "Triggers", "bolt", c.triggers.length, "g-orange"],
     ["variables", "Variables", "data_object", c.variables.length, "g-slate"],
+    ["google", "Google tag", "settings_suggest", (c.googleTags ?? []).length, "g-green"],
     ["history", "History", "history", null, "g-purple"],
   ];
 
@@ -147,6 +149,8 @@ function Workspace({ container: c, changes, refreshing, initialView, onRefresh, 
           {view === "tags" && <TagList key={`t${preset.at}`} c={c} flag={preset.flag} open={openFromList} selectedId={selectedId} />}
           {view === "triggers" && <TriggerList key={`r${preset.at}`} c={c} flag={preset.flag} open={openFromList} selectedId={selectedId} />}
           {view === "variables" && <VariableList key={`v${preset.at}`} c={c} flag={preset.flag} open={openFromList} selectedId={selectedId} />}
+          {view === "google" && <GoogleTagView c={c} refreshing={refreshing} onRefresh={onRefresh} onWatch={() => setWatching(true)}
+            onShare={(id) => share(`${window.location.origin}/ga4?id=${encodeURIComponent(id)}`, `${id} GA4 settings`)} />}
           {view === "history" && (
             <>
               <Toolbar title="History" subtitle="Every published version this server has read" />
@@ -238,6 +242,28 @@ function Cell({ selected, onClick, icon, title, subtitle, badge }: { selected: b
 
 function Empty({ text }: { text: string }) {
   return <div className="empty-state"><Icon name="search_off" /><p>{text}</p></div>;
+}
+
+/** Settings of the GA4 Google tags compiled into the container: what GA4 admin configured, not what GTM tags do. */
+function GoogleTagView({ c, refreshing, onRefresh, onWatch, onShare }: { c: GtmContainer; refreshing: boolean; onRefresh: () => void; onWatch: () => void; onShare: (id: string) => void }) {
+  const reports = c.googleTags ?? [];
+  const [active, setActive] = useState(reports[0]?.measurementId);
+  const report = reports.find((item) => item.measurementId === active) ?? reports[0];
+  return (
+    <>
+      <Toolbar title="Google tag" subtitle="Settings Google compiles into the container from the GA4 Google tags it loads. They are set in GA4 and the Google tag screen, not in Tag Manager." />
+      {!report ? <Empty text="This container does not load a GA4 Google tag, so it carries no Google tag settings." /> : (
+        <>
+          {reports.length > 1 && (
+            <div className="chips" role="tablist" aria-label="GA4 property">
+              {reports.map((item) => <button type="button" role="tab" key={item.measurementId} aria-selected={item === report} className={`chip ${item === report ? "" : "chip-muted"}`} onClick={() => setActive(item.measurementId)}>{item.measurementId}</button>)}
+            </div>
+          )}
+          <Ga4Report report={report} onWatch={onWatch} onShare={() => onShare(report.measurementId)} onRefresh={onRefresh} refreshing={refreshing} />
+        </>
+      )}
+    </>
+  );
 }
 
 function More({ shown, total, onMore }: { shown: number; total: number; onMore: () => void }) {
@@ -429,6 +455,18 @@ function Overview({ c, go, open }: { c: GtmContainer; go: (view: View, flag?: Fl
               </div>
             </div>
           ))}
+        </div>
+      </section>
+
+      <section className="group">
+        <h3 className="group-title">Server-side tagging</h3>
+        <div className="list list-pad">
+          {(c.serverSide ?? []).length ? (c.serverSide ?? []).map((server) => (
+            <div className="kv-line" key={server.url}>
+              <span>{server.tags.length ? `${server.tags.length} tag${server.tags.length === 1 ? "" : "s"} send through` : "Google tag settings send through"}</span>
+              <code>{server.url}</code>
+            </div>
+          )) : <p className="muted small" style={{ margin: 0 }}>No server container URL is set, so tags send straight to each vendor. A Google tag gateway (first-party serving) is set on the website, not in the container: scan the site to see it.</p>}
         </div>
       </section>
 

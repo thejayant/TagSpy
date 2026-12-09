@@ -1,3 +1,7 @@
+import type { SiteDetails } from "./details";
+import type { Extensions } from "./extensions";
+import type { PageTag, SiteVerification } from "./page-tags";
+
 /** Everything the Site DNA scan finds about a website, built from its public HTML, CSS, JavaScript, fonts, headers and DNS. */
 
 export type TechCategory =
@@ -157,6 +161,10 @@ export interface PageMeta {
   manifest: boolean;
   /** Tracking IDs found in the page (GTM-, G-, Meta pixels, Segment keys) for the other TagSpy tabs. */
   trackingIds: string[];
+  /** Every tag the HTML loads (scripts, inline snippets, pixels, iframes), named when recognized. */
+  tags?: PageTag[];
+  /** Search-engine and platform ownership <meta> tags (Search Console, Bing, Yandex…). */
+  verifications?: SiteVerification[];
 }
 
 export interface Insight { tone: "good" | "info" | "warn"; icon: string; text: string }
@@ -173,6 +181,10 @@ export interface SiteReport {
   recipe: string;
   techs: Tech[];
   wordpress: { theme: string | null; plugins: string[] } | null;
+  /** Plugins, apps or modules with names, versions and how each was found (WordPress, Shopify, Drupal, Joomla). */
+  extensions?: Extensions | null;
+  /** Favicon, site name, social profiles, contacts, organization data, feeds and sitemaps. */
+  details?: SiteDetails;
   experience: ExperienceSignal[];
   shaders: number;
   fonts: FontFace[];

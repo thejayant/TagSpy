@@ -45,6 +45,16 @@ const LOGO_BY_NAME: Record<string, string> = {
   "Typeform": "typeform",
   "Plausible": "plausible",
   "YouTube": "youtube",
+  "OpenAI Ads Pixel": "openai",
+  "OpenAI": "openai",
+  "Tealium iQ": "tealium",
+  "Adobe Experience Platform Tags": "adobe",
+  "LiveChat": "livechat",
+  "Yahoo DSP": "yahoo",
+  "Google Ad Manager": "google-ads",
+  "Floodlight (Campaign Manager 360 / DV360)": "google-marketing-platform",
+  "Google Search Console": "google-search-console",
+  "Yandex Webmaster": "yandex",
 };
 
 const LETTER_BY_NAME: Record<string, { letter: string; color?: string }> = {
@@ -57,6 +67,17 @@ const LETTER_BY_NAME: Record<string, { letter: string; color?: string }> = {
   "Drift": { letter: "D" },
   "Tawk.to": { letter: "T" },
   "Crisp": { letter: "C" },
+  "Amazon Ads": { letter: "a", color: "#FF9900" },
+  "Amazon Publisher Services": { letter: "a", color: "#FF9900" },
+  "The Trade Desk": { letter: "T", color: "#0099FA" },
+  "CallRail": { letter: "C", color: "#0E3C5A" },
+  "Tidio": { letter: "T", color: "#0566FF" },
+  "Olark": { letter: "O" },
+  "Awin": { letter: "A", color: "#FF6600" },
+  "Piwik PRO Tag Manager": { letter: "P", color: "#0D6EFD" },
+  "Matomo Tag Manager": { letter: "M", color: "#3152A0" },
+  "Ensighten": { letter: "E", color: "#E4002B" },
+  "Commanders Act": { letter: "C", color: "#00A0DF" },
 };
 
 const GROUP_BY_TYPE = new Map(Object.values(TAG_TYPES).flatMap((info) => [[info.name, info.group], ...(info.short ? [[info.short, info.group]] : [])] as [string, string][]));

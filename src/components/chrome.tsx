@@ -84,7 +84,7 @@ export function useSiteContext(): SiteContext {
 export function SiteHeader() {
   const path = usePathname();
   // Plain section links: carrying the current site or IDs is left to the in-page mode switch and "Switch to" links.
-  const link = (href: "/ga4" | "/gtm" | "/meta" | "/segment" | "/site" | "/ai-website-detector" | "/alerts", label: string, short?: string, fresh = false) => {
+  const link = (href: "/ga4" | "/gtm" | "/meta" | "/openai" | "/segment" | "/site" | "/ai-website-detector" | "/alerts", label: string, short?: string, fresh = false) => {
     const on = !!path?.startsWith(href);
     return <Link href={href} className={`${on ? "on" : ""}${fresh ? " fresh" : ""}`}>{short ? <><span className="label-long">{label}</span><span className="label-short" aria-hidden="true">{short}</span></> : label}</Link>;
   };
@@ -105,6 +105,7 @@ export function SiteHeader() {
           {link("/ga4", "GA4")}
           {link("/gtm", "Tag Manager", "GTM")}
           {link("/meta", "Meta")}
+          {link("/openai", "OpenAI", "OAI")}
           {link("/segment", "Segment")}
           {link("/site", "Site DNA", "Site")}
           {link("/ai-website-detector", "AI Detector", "AI", true)}
@@ -120,11 +121,11 @@ export function SiteFooter() {
     <footer className="footer">
       <div className="footer-inner">
         <Wordmark size="sm" />
-        <p>TagSpy reads only public responses: the configuration Google, Meta and Segment serve to every visitor, and the HTML, code and fonts a website sends to any browser. Nothing is executed, and no account access is used.</p>
+        <p>TagSpy reads only public responses: the configuration Google, Meta, OpenAI and Segment serve to every visitor, and the HTML, code and fonts a website sends to any browser. Nothing is executed, and no account access is used.</p>
         <div className="footer-support"><span>TagSpy is free, ad-free and independent.</span><CoffeeButton size="sm" /></div>
         <div className="footer-row">
           <nav aria-label="Footer">
-            <Link href="/ga4">GA4</Link><span>|</span><Link href="/gtm">Tag Manager</Link><span>|</span><Link href="/meta">Meta</Link><span>|</span><Link href="/segment">Segment</Link><span>|</span><Link href="/site">Site DNA</Link><span>|</span><Link href="/ai-website-detector">AI Website Detector</Link><span>|</span><Link href="/alerts">Alerts</Link>
+            <Link href="/ga4">GA4</Link><span>|</span><Link href="/gtm">Tag Manager</Link><span>|</span><Link href="/meta">Meta</Link><span>|</span><Link href="/openai">OpenAI</Link><span>|</span><Link href="/segment">Segment</Link><span>|</span><Link href="/site">Site DNA</Link><span>|</span><Link href="/ai-website-detector">AI Website Detector</Link><span>|</span><Link href="/alerts">Alerts</Link>
           </nav>
           <p>Designed and built by <a href={AUTHOR_URL} target="_blank" rel="noopener">thejayant</a> · <a href={AUTHOR_URL} target="_blank" rel="noopener">thejayant.in</a></p>
         </div>

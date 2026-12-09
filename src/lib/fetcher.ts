@@ -100,6 +100,34 @@ export async function fetchMetaConfig(rawId: string, options: { fresh?: boolean 
   return value;
 }
 
+const OPENAI_HOST = "https://bzrcdn.openai.com";
+
+/**
+ * Fetches an OpenAI (ChatGPT Ads) pixel's public config, the same file its SDK loads on every page. Only
+ * bzrcdn.openai.com is contacted, for a validated ID. A missing config is reported, not thrown: the SDK treats it as
+ * "not_found" and still sends events.
+ */
+export async function fetchOpenAiConfig(rawId: string, options: { fresh?: boolean } = {}): Promise<{ url: string; found: boolean; json: unknown }> {
+  const id = rawId.trim();
+  if (!/^[A-Za-z0-9_-]{6,64}$/.test(id)) throw new Error(`"${rawId}" is not a valid OpenAI pixel ID.`);
+  const url = `${OPENAI_HOST}/pixel-config/v1/${encodeURIComponent(id)}.json`;
+  const key = `openai:${id}`;
+  const hit = cache.get(key);
+  if (!options.fresh && hit && Date.now() - hit.at < CACHE_MS) return { url, found: true, json: JSON.parse(hit.value.source) };
+  const response = await fetch(url, {
+    headers: { "User-Agent": "Mozilla/5.0 (compatible; TagSpy/2.0; +public-config-inspector)", Accept: "application/json" },
+    signal: AbortSignal.timeout(TIMEOUT_MS),
+    cache: "no-store",
+  });
+  if (response.status === 404 || response.status === 403) return { url, found: false, json: null };
+  if (!response.ok) throw new Error(`OpenAI responded with HTTP ${response.status} for pixel ${id}.`);
+  const source = await readLimited(response);
+  let json: unknown = null;
+  try { json = JSON.parse(source); } catch { throw new Error(`OpenAI's config for pixel ${id} was not readable JSON.`); }
+  if (CACHE_MS > 0) cache.set(key, { at: Date.now(), value: { id, url, source, fetchedAt: new Date().toISOString(), cached: false } });
+  return { url, found: true, json };
+}
+
 const SEGMENT_HOST = "https://cdn.segment.com";
 
 /**

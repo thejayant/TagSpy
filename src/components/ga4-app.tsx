@@ -37,7 +37,8 @@ export function Ga4App({ initialId, guide }: { initialId?: string; guide?: React
 
   useEffect(() => {
     if (!report) return;
-    const url = `/ga4?id=${encodeURIComponent(report.measurementId)}`;
+    // A Google Ads (AW-) or Google tag (GT-) link keeps its own ID: it opens the whole tag, not one property.
+    const url = `/ga4?id=${encodeURIComponent(linkId(report))}`;
     if (window.location.pathname + window.location.search !== url) window.history.replaceState(null, "", url);
     if (report.measurementId === SAMPLE_GA4 && value === SAMPLE_GA4) toast("Demo loaded", `Live configuration for ${SAMPLE_GA4}.`);
     // Only react to a new report.
@@ -45,7 +46,7 @@ export function Ga4App({ initialId, guide }: { initialId?: string; guide?: React
   }, [report]);
 
   const submit = (input: string, fresh = false) => { setHistory(false); void run(input, { fresh }); };
-  const shareUrl = () => `${window.location.origin}/ga4?id=${encodeURIComponent(report!.measurementId)}`;
+  const shareUrl = () => `${window.location.origin}/ga4?id=${encodeURIComponent(linkId(report!))}`;
 
   return (
     <>
@@ -62,7 +63,7 @@ export function Ga4App({ initialId, guide }: { initialId?: string; guide?: React
                 </section>
               )}
               <RelatedLinks title="Also on this site" items={related} />
-              <Ga4Report report={report} onWatch={() => setWatching(true)} onShare={() => share(shareUrl(), `${report.measurementId} GA4 setup`)} onRefresh={() => submit(report.measurementId, true)} refreshing={state.status === "running"} />
+              <Ga4Report report={report} onWatch={() => setWatching(true)} onShare={() => share(shareUrl(), `${report.measurementId} GA4 setup`)} onRefresh={() => submit(linkId(report), true)} refreshing={state.status === "running"} />
               <section className="group">
                 <h3 className="group-title">History</h3>
                 <div className="list">
@@ -86,3 +87,5 @@ export function Ga4App({ initialId, guide }: { initialId?: string; guide?: React
     </>
   );
 }
+
+const linkId = (report: { requestedId: string; measurementId: string }) => (/^(?:AW|GT)-/i.test(report.requestedId) ? report.requestedId.toUpperCase() : report.measurementId);

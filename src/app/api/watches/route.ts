@@ -41,7 +41,7 @@ export async function POST(request: Request) {
   const { kind, email, webhook } = parsed.data;
   const target = kind === "site" ? parsed.data.target.trim() : normalizeId(parsed.data.target);
   const idType = idKind(target);
-  const valid = kind === "gtm" ? idType === "GTM" : kind === "meta" ? idType === "META" : kind === "segment" ? idType === "SEGMENT" : idType === "GA4" || idType === "GT";
+  const valid = kind === "gtm" ? idType === "GTM" : kind === "meta" ? idType === "META" : kind === "segment" ? idType === "SEGMENT" : idType === "GA4" || idType === "GT" || idType === "AW";
   if (kind === "site") {
     const input = (() => { try { return parseInput(target); } catch { return null; } })();
     if (input?.type !== "url") return Response.json({ error: "Enter a website address to follow." }, { status: 400 });

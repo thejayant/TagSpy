@@ -88,6 +88,18 @@ describe("pasted page source", () => {
     ]);
     expect(idsFromSource("<html></html>")).toEqual([]);
   });
+
+  it("recognizes Google tag gateway (first-party serving)", async () => {
+    const { idsFromSource } = await import("@/lib/discover");
+    const { detectTagGateway } = await import("@/lib/ids");
+    // The Cloudflare snippet: no googletagmanager.com URL, only the first-party registration and a relative loader.
+    const html = `<script>(function(w,i,g){w[g]=w[g]||[];if(typeof w[g].push=='function')w[g].push(i)})
+(window,'GTM-T28SJ9B3','google_tags_first_party');</script><script>(function(w,d,s,l){w[l]=w[l]||[];var f=d.getElementsByTagName(s)[0],j=d.createElement(s);j.async=true;j.src='/metrics/';f.parentNode.insertBefore(j,f);})(window,document,'script','dataLayer');</script>`;
+    expect(detectTagGateway(html)).toEqual({ path: "/metrics/", ids: ["GTM-T28SJ9B3"] });
+    expect(idsFromSource(html)).toEqual([{ id: "GTM-T28SJ9B3", kind: "GTM", via: "pasted page source, Google tag gateway at /metrics/" }]);
+    expect(detectTagGateway(`<script async src="/tags/gtm.js?id=GTM-ABC1234"></script>`)).toEqual({ path: "/tags/", ids: ["GTM-ABC1234"] });
+    expect(detectTagGateway(`<script async src="https://www.googletagmanager.com/gtm.js?id=GTM-ABC1234"></script>`)).toBeNull();
+  });
 });
 
 describe("env", () => {
@@ -139,5 +151,14 @@ describe("Meta switching", () => {
   it("routes numeric pixel IDs to the Meta page", () => {
     expect(switchHref("meta", { site: "example.com", ga4: [], gtm: ["GTM-ONE"], meta: ["1882987898627194"], segment: [] })).toBe("/meta?id=1882987898627194");
     expect(switchHref("meta", { site: "example.com", ga4: [], gtm: [], meta: [], segment: [] })).toBe("/meta?q=example.com");
+  });
+});
+
+describe("tag setup notes", () => {
+  it("reports other tag managers and self-hosted GTM loaders", async () => {
+    const { tagSetupNotes } = await import("@/lib/discover");
+    expect(tagSetupNotes(`<script src="//tags.tiqcdn.com/utag/acme/main/prod/utag.js"></script>`)).toEqual(["Also uses Tealium iQ (acme/main): its tags are managed outside Google Tag Manager"]);
+    expect(tagSetupNotes(`<script src="https://load.data.example.com/gtm.js?id=GTM-ABC1234"></script>`)).toEqual(["Server-side GTM: the container loads from load.data.example.com, the site's own tagging server"]);
+    expect(tagSetupNotes(`<script src="https://www.googletagmanager.com/gtm.js?id=GTM-ABC1234"></script>`)).toEqual([]);
   });
 });

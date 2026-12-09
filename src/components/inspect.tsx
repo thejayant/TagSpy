@@ -6,7 +6,7 @@ import { formatBytes } from "@/lib/compiled";
 import { rememberIds, rememberInput } from "@/lib/site-context";
 import { Icon, ProductGlyph } from "./chrome";
 
-export type Mode = "ga4" | "gtm" | "meta" | "segment" | "site";
+export type Mode = "ga4" | "gtm" | "meta" | "segment" | "site" | "openai";
 interface LogLine { text: string; level: "info" | "ok" | "warn" | "err"; at: string }
 interface Found { id: string; kind: string; via: string }
 
@@ -37,7 +37,7 @@ export function useInspect<T>(mode: Mode, endpoint = "/api/inspect") {
     abort.current = controller;
     if (options.source !== "html") rememberInput(input);
     const stamp = () => new Date().toLocaleTimeString();
-    const first = options.source === "html" ? "Reading the page source you pasted" : mode === "site" ? "Preparing to scan the website" : mode === "gtm" ? "Preparing to open the container" : "Preparing to read the Google tag";
+    const first = options.source === "html" ? "Reading the page source you pasted" : mode === "site" ? "Preparing to scan the website" : mode === "gtm" ? "Preparing to open the container" : mode === "openai" ? "Looking for the OpenAI pixel" : "Preparing to read the Google tag";
     // The previous result stays visible while a refresh runs; it is cleared on error or when choices are offered.
     setState((current) => ({ status: "running", logs: [{ text: first, level: "info", at: stamp() }], progress: 8, choices: [], result: current.result, error: "" }));
     try {
@@ -71,7 +71,7 @@ export function useInspect<T>(mode: Mode, endpoint = "/api/inspect") {
           else if (event.type === "error") setState((current) => ({ ...current, status: "error", result: null, error: event.message, logs: [...current.logs, { text: event.message, level: "err", at: stamp() }], progress: 100 }));
           else if (event.type === "result") {
             // A site result is keyed by host name, which is not a tag ID (its tracking IDs arrive in the "found" event).
-            if (mode !== "site") rememberIds([event.id, ...relatedIds(event.model)]);
+            if (mode !== "site" && mode !== "openai") rememberIds([event.id, ...relatedIds(event.model)]);
             setState((current) => ({ ...current, status: "done", result: { id: event.id, model: event.model, changes: event.changes }, logs: [...current.logs, { text: "Done", level: "ok", at: stamp() }], progress: 100 }));
           }
         }
@@ -98,8 +98,8 @@ const COPY: Record<Mode, { eyebrow: string; title: string; sub: string; placehol
   ga4: {
     eyebrow: "Google Analytics 4",
     title: "See inside any GA4 setup.",
-    sub: "Enter a Measurement ID or any website. We read the published Google tag and lay out every event, key event and privacy setting.",
-    placeholder: "G-XXXXXXXXXX, GT-XXXXXXX or example.com",
+    sub: "Enter a Measurement ID, a Google Ads tag or any website. We read the published Google tag and lay out every event, key event, Google Ads conversion and privacy setting.",
+    placeholder: "G-XXXXXXXXXX, AW-XXXXXXXXX or example.com",
   },
   gtm: {
     eyebrow: "Google Tag Manager",
@@ -112,6 +112,12 @@ const COPY: Record<Mode, { eyebrow: string; title: string; sub: string; placehol
     title: "Decode any Meta Pixel.",
     sub: "Enter a pixel ID, a GTM container or any website. We read the pixel's public configuration: codeless events, advanced matching, server-side setup and every restriction.",
     placeholder: "Pixel ID, GTM-XXXXXXX or example.com",
+  },
+  openai: {
+    eyebrow: "OpenAI pixel",
+    title: "Inspect any ChatGPT Ads pixel.",
+    sub: "Enter a website, a GTM container or a pixel ID. We find OpenAI's oaiq pixel, check it is live, and lay out advanced matching, consent, debug mode and every conversion event.",
+    placeholder: "example.com, GTM-XXXXXXX or pixel ID",
   },
   site: {
     eyebrow: "Site DNA",
@@ -135,6 +141,7 @@ export function ModeSwitch({ mode }: { mode: Mode }) {
       <Link href={href("ga4")} className={mode === "ga4" ? "on" : ""} aria-current={mode === "ga4" ? "page" : undefined}>GA4</Link>
       <Link href={href("gtm")} className={mode === "gtm" ? "on" : ""} aria-current={mode === "gtm" ? "page" : undefined}>Tag Manager</Link>
       <Link href={href("meta")} className={mode === "meta" ? "on" : ""} aria-current={mode === "meta" ? "page" : undefined}>Meta Pixel</Link>
+      <Link href={href("openai")} className={mode === "openai" ? "on" : ""} aria-current={mode === "openai" ? "page" : undefined}>OpenAI</Link>
       <Link href={href("segment")} className={mode === "segment" ? "on" : ""} aria-current={mode === "segment" ? "page" : undefined}>Segment</Link>
       <Link href={href("site")} className={mode === "site" ? "on" : ""} aria-current={mode === "site" ? "page" : undefined}>Site DNA</Link>
     </nav>
@@ -233,7 +240,7 @@ export function SearchPanel<T>({ mode, value, onChange, onSubmit, inspect, onPic
           <p>{shortError(state.error)}</p>
           <p className="muted">Your browser can still open it. Copy the page source from there and paste it here — it takes about 30 seconds.</p>
           <button type="button" className="btn btn-primary btn-lg" onClick={openPaste}>Paste page source</button>
-          {mode !== "site" && <p className="unblock-alt">Or enter the {mode === "gtm" ? "GTM-" : mode === "meta" ? "pixel" : mode === "segment" ? "write key" : "G-"} ID directly above.</p>}
+          {mode !== "site" && <p className="unblock-alt">Or enter the {mode === "gtm" ? "GTM-" : mode === "meta" || mode === "openai" ? "pixel" : mode === "segment" ? "write key" : "G-"} ID directly above.</p>}
         </div>
       )}
       {pasteOpen && <PasteSourceBox mode={mode} siteUrl={siteUrl} source={source} onSource={setSource} running={running} onScan={scanSource} onClose={() => setPasteOpen(false)} />}

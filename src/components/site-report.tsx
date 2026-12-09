@@ -22,7 +22,7 @@ export const GROUPS: { title: string; icon: string; categories: TechCategory[] }
   { title: "Hosting & backend", icon: "dns", categories: ["Hosting", "CDN", "Web server", "Backend", "Security", "Auth", "Payments", "Search", "Media", "Font service"] },
   { title: "Marketing & analytics", icon: "query_stats", categories: ["Tag management", "Analytics", "Advertising", "Monitoring", "Consent", "Customer support"] },
 ];
-const JUMPS: Array<[string, string]> = [["stack", "Stack"], ["motion", "Motion"], ["type", "Typography"], ["design", "Design tokens"], ["infra", "Infrastructure"], ["page", "Page"]];
+const JUMPS: Array<[string, string]> = [["stack", "Stack"], ["motion", "Motion"], ["type", "Typography"], ["design", "Design tokens"], ["profile", "Profile"], ["tags", "Tags"], ["infra", "Infrastructure"], ["page", "Page"]];
 const CONFIDENCE = { high: "Confirmed", medium: "Likely", low: "Inferred" } as const;
 
 /** A Material Symbol per category, for technologies without an open-licensed brand mark. */
@@ -215,7 +215,7 @@ export function SiteReport({ report, onShare, onRefresh, refreshing, deep, onWat
   const neutrals = r.tokens.colors.filter((item) => item.kind === "neutral");
   const hosting = r.techs.filter((tech) => ["Hosting", "CDN", "Web server"].includes(tech.category));
   const backend = r.techs.filter((tech) => ["Backend", "Language"].includes(tech.category) && !["TypeScript", "WebAssembly"].includes(tech.name));
-  const related = r.page.trackingIds.map((id) => ({ kind: /^GTM-/.test(id) ? "gtm" as const : /^GT?-/.test(id) ? "ga4" as const : /^\d+$/.test(id) ? "meta" as const : "segment" as const, id }));
+  const related = r.page.trackingIds.map((id) => ({ kind: /^GTM-/.test(id) ? "gtm" as const : /^(?:GT?|AW)-/.test(id) ? "ga4" as const : /^\d+$/.test(id) ? "meta" as const : "segment" as const, id }));
   const onSignals = r.experience.filter((item) => item.on && item.key !== "reduced").length;
   const download = () => {
     const blob = new Blob([JSON.stringify(r, null, 2)], { type: "application/json" });
@@ -230,7 +230,7 @@ export function SiteReport({ report, onShare, onRefresh, refreshing, deep, onWat
     <div className="report">
       <header className="summary">
         <div className="summary-id">
-          <span className="app-icon g-blue"><Icon name="travel_explore" fill /></span>
+          <SiteIcon src={r.details?.favicon ?? null} host={r.host} />
           <div>
             <p className="eyebrow">Site DNA</p>
             <h2 className="site-host">{r.host}</h2>
@@ -278,7 +278,7 @@ export function SiteReport({ report, onShare, onRefresh, refreshing, deep, onWat
       <section className="group" id="stack" aria-label="Technology stack">
         <h3 className="group-title">Technology stack</h3>
         <StackBoard techs={r.techs} onOpen={setOpen} />
-        {r.wordpress && (
+        {r.extensions ? <ExtensionsPanel ext={r.extensions} /> : r.wordpress && (
           <div className="list list-pad wp-box">
             <div className="kv-line"><strong>WordPress theme</strong> <code>{r.wordpress.theme ?? "unknown"}</code></div>
             {r.wordpress.plugins.length > 0 && <div className="chip-row">{r.wordpress.plugins.map((plugin) => <span className="chip mono" key={plugin}>{plugin}</span>)}</div>}
@@ -348,6 +348,10 @@ export function SiteReport({ report, onShare, onRefresh, refreshing, deep, onWat
           )}
         </div>
       </section>
+
+      <SiteProfileSection r={r} />
+
+      <PageTagsSection r={r} />
 
       <Section id="infra" color="teal" title="Infrastructure">
         <Row icon="cloud" title="Hosting & delivery" description={hosting.length ? hosting.map((tech) => tech.name).join(", ") : "No hosting provider identified from the response headers."}
@@ -511,3 +515,133 @@ const SIGNAL_ICON: Record<string, string> = {
   smooth: "swipe_vertical", timeline: "timeline", scroll: "unfold_more_double", webgl: "view_in_ar", shaders: "blur_on", transitions: "transition_slide",
   vector: "gesture", split: "text_fields", cursor: "arrow_selector_tool", video: "movie", fluid: "format_size", reduced: "accessibility_new",
 };
+
+/** Every tag in the HTML (named vendors with IDs, then unrecognized third-party hosts) and ownership verification. */
+function PageTagsSection({ r }: { r: Report }) {
+  const tags = r.page.tags ?? [];
+  const verifications = r.page.verifications ?? [];
+  const known = tags.filter((tag) => tag.vendor);
+  const unknown = tags.filter((tag) => !tag.vendor);
+  const viaDns = r.dns?.verifiedServices ?? [];
+  const KIND = { script: "script", inline: "inline code", pixel: "pixel", iframe: "iframe" } as const;
+  return (
+    <Section id="tags" color="orange" title="Tags & verification">
+      <Row icon="sell" title="Tags on the page" description={tags.length ? `${known.length} recognized, ${unknown.length} other third-party host${unknown.length === 1 ? "" : "s"}. Read from the HTML; tags loaded later by a tag manager are in its own tab.` : "No third-party tags in the HTML."}
+        side={<span className="badge badge-primary">{tags.length}</span>}
+        chips={known.length ? <>{[...new Set(known.map((tag) => tag.vendor!))].slice(0, 6).map((name) => <span className="chip" key={name}>{name}</span>)}</> : undefined}>
+        {tags.length ? (
+          <div className="table-wrap">
+            <table className="table">
+              <thead><tr><th>Tag</th><th>IDs</th><th>Loaded as</th><th>Where</th></tr></thead>
+              <tbody>{tags.map((tag, index) => (
+                <tr key={index}>
+                  <td>{tag.vendor ?? <span className="muted">Unrecognized</span>}{tag.host && <div className="mono small muted">{tag.host}</div>}</td>
+                  <td className="mono small">{tag.ids.join(", ") || "—"}</td>
+                  <td>{KIND[tag.kind]}</td>
+                  <td>{tag.inHead ? "<head>" : "<body>"}</td>
+                </tr>
+              ))}</tbody>
+            </table>
+          </div>
+        ) : undefined}
+      </Row>
+      <Row icon="verified" title="Search engine & platform verification" description="Ownership proofs in <meta> tags (Search Console, Bing, Yandex, Pinterest, Meta…) and DNS TXT records."
+        side={<span className="badge badge-primary">{verifications.length + viaDns.length}</span>}
+        chips={verifications.length || viaDns.length ? <>{verifications.map((item) => <span className="chip" key={item.tag}>{item.service}</span>)}{viaDns.slice(0, 4).map((name) => <span className="chip chip-muted" key={`dns-${name}`}>{name} (DNS)</span>)}</> : undefined}>
+        {verifications.length || viaDns.length ? (
+          <div className="list-rows">
+            {verifications.map((item) => <div className="list-row" key={item.tag}><Icon name="code" className="sm" />{item.service}<span className="right muted mono small">&lt;meta name=&quot;{item.tag}&quot;&gt;</span></div>)}
+            {viaDns.map((name) => <div className="list-row" key={`dns-${name}`}><Icon name="dns" className="sm" />{name}<span className="right muted small">DNS TXT record</span></div>)}
+          </div>
+        ) : <p className="muted" style={{ margin: 0 }}>No verification tags in the page or DNS.</p>}
+      </Row>
+    </Section>
+  );
+}
+
+/** The site's own favicon; falls back to the Site DNA glyph when there is none or it fails to load. */
+function SiteIcon({ src, host }: { src: string | null; host: string }) {
+  const [failed, setFailed] = useState(false);
+  if (!src || failed) return <span className="app-icon g-blue"><Icon name="travel_explore" fill /></span>;
+  // Loaded straight from the site, like any visitor's browser would; no referrer is sent.
+  // eslint-disable-next-line @next/next/no-img-element
+  return <span className="app-icon site-favicon"><img src={src} alt={`${host} icon`} width={36} height={36} referrerPolicy="no-referrer" onError={() => setFailed(true)} /></span>;
+}
+
+const VIA_LABEL: Record<string, string> = { assets: "assets", "HTML comment": "comment", "generator tag": "generator", "REST API": "REST API", "app embed": "app embed" };
+
+/** Plugins / apps / modules with their names, versions and evidence, grouped by category. */
+function ExtensionsPanel({ ext }: { ext: NonNullable<Report["extensions"]> }) {
+  const noun = ext.platform === "Shopify" ? "apps" : ext.platform === "WordPress" ? "plugins" : ext.platform === "Drupal" ? "modules" : "extensions";
+  const named = ext.items.filter((item) => item.category !== "REST API namespace");
+  const namespaces = ext.items.filter((item) => item.category === "REST API namespace");
+  const groups = [...new Set(named.map((item) => item.category ?? "Other"))].sort();
+  return (
+    <div className="list list-pad wp-box">
+      {ext.theme && (
+        <div className="kv-line"><strong>{ext.platform} theme</strong> <code>{ext.theme.name ?? ext.theme.slug}{ext.theme.version ? ` ${ext.theme.version}` : ""}</code>
+          {ext.theme.parent && <span className="muted small"> child of {ext.theme.parent}</span>}{ext.theme.author && <span className="muted small"> · by {ext.theme.author.replace(/<[^>]+>/g, "")}</span>}</div>
+      )}
+      {ext.store && <div className="kv-line"><strong>Store</strong> <code>{ext.store}</code></div>}
+      {ext.site && (ext.site.name || ext.site.timezone) && <div className="kv-line"><strong>Site settings</strong> <span className="muted small">{[ext.site.name, ext.site.description, ext.site.timezone].filter(Boolean).join(" · ")}</span></div>}
+      <div className="kv-line"><strong>{named.length} {noun}</strong> <span className="muted small">found in asset paths, plugin comments, generator tags{ext.platform === "WordPress" ? " and the public REST API index" : ""}</span></div>
+      {groups.map((group) => (
+        <div className="kv-line" key={group}>
+          <span className="muted small" style={{ minWidth: 120 }}>{group}</span>
+          <div className="chip-row">{named.filter((item) => (item.category ?? "Other") === group).map((item) => (
+            <span className="chip" key={item.slug} title={`${item.slug} · found via ${item.via.map((via) => VIA_LABEL[via] ?? via).join(", ")}`}>{item.name}{item.version ? <span className="muted"> {item.version}</span> : null}</span>
+          ))}</div>
+        </div>
+      ))}
+      {namespaces.length > 0 && (
+        <div className="kv-line"><span className="muted small" style={{ minWidth: 120 }}>Other REST namespaces</span>
+          <div className="chip-row">{namespaces.map((item) => <span className="chip chip-muted mono" key={item.slug} title="Registered in the REST API by a plugin TagSpy can't name yet">{item.slug}</span>)}</div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+const SOCIAL_ICON: Record<string, string> = { Facebook: "Meta Pixel", LinkedIn: "LinkedIn", X: "X / Twitter", YouTube: "YouTube", Pinterest: "Pinterest", TikTok: "TikTok Pixel", Reddit: "Reddit Pixel", WhatsApp: "WhatsApp" };
+
+/** Identity details the page publishes: name, organization data, social profiles, contacts, feeds and sitemaps. */
+function SiteProfileSection({ r }: { r: Report }) {
+  const d = r.details;
+  if (!d) return null;
+  const org = d.organization;
+  const any = d.siteName || org || d.socials.length || d.phones.length || d.emails.length || d.feeds.length || d.sitemaps.length;
+  if (!any) return null;
+  return (
+    <Section id="profile" color="green" title="Site profile">
+      {(d.siteName || org) && (
+        <Row icon="badge" title={d.siteName ?? org?.name ?? r.host} description={[org?.type, d.ogType && `og:type ${d.ogType}`, d.twitter && `X ${d.twitter}`].filter(Boolean).join(" · ") || "Site name"}>
+          {org ? (
+            <div className="kv-grid">
+              {org.name && <div className="kv"><span>Organization</span><strong>{org.name}</strong></div>}
+              {org.telephone && <div className="kv"><span>Telephone</span><strong>{org.telephone}</strong></div>}
+              {org.email && <div className="kv"><span>Email</span><strong>{org.email}</strong></div>}
+              {org.address && <div className="kv"><span>Address</span><strong>{org.address}</strong></div>}
+              {org.logo && <div className="kv"><span>Logo</span><strong className="mono small">{org.logo}</strong></div>}
+            </div>
+          ) : undefined}
+        </Row>
+      )}
+      {d.socials.length > 0 && (
+        <Row icon="share" title="Social profiles" description="Profiles the site links to (share buttons excluded)." side={<span className="badge badge-primary">{d.socials.length}</span>}
+          chips={<>{d.socials.map((item) => { const brand = brandByName(SOCIAL_ICON[item.network]); return <a className="chip" key={item.url} href={item.url} target="_blank" rel="noopener noreferrer">{brand && <BrandGlyph brand={brand} size="xs" />}{item.network}</a>; })}</>} />
+      )}
+      {(d.phones.length > 0 || d.emails.length > 0) && (
+        <Row icon="contact_phone" title="Contact" description="Phone and email links on the page."
+          chips={<>{d.phones.map((phone) => <span className="chip mono" key={phone}>{phone}</span>)}{d.emails.map((email) => <span className="chip mono" key={email}>{email}</span>)}</>} />
+      )}
+      {(d.sitemaps.length > 0 || d.feeds.length > 0) && (
+        <Row icon="account_tree" title="Sitemaps & feeds" description="From robots.txt and the page's feed links." side={<span className="badge">{d.sitemaps.length + d.feeds.length}</span>}>
+          <div className="list-rows">
+            {d.sitemaps.map((url) => <div className="list-row" key={url}><Icon name="account_tree" className="sm" /><a href={url} target="_blank" rel="noopener noreferrer" className="mono small">{url}</a></div>)}
+            {d.feeds.map((url) => <div className="list-row" key={url}><Icon name="rss_feed" className="sm" /><a href={url} target="_blank" rel="noopener noreferrer" className="mono small">{url}</a></div>)}
+          </div>
+        </Row>
+      )}
+    </Section>
+  );
+}

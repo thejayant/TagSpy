@@ -1,7 +1,9 @@
 import { asNumber, asString, macroRefs, parseCompiled, type JsonObject } from "../compiled";
+import { parseGa4 } from "../ga4/parse";
+import type { Ga4Report } from "../ga4/types";
 import {
   BUILT_IN_DLV, CUSTOM_EVENT, LISTENER_TAGS, LISTENER_TRIGGER, TRIGGER_BY_EVENT, VARIABLE_TYPES, VENDORS,
-  humanizeKey, tagTypeInfo, type TriggerTypeInfo,
+  humanizeKey, isGoogleTagInternal, tagTypeInfo, type TriggerTypeInfo,
 } from "./catalog";
 import type { Condition, DestinationGroup, GtmContainer, GtmTag, GtmTrigger, GtmVariable, Param, ParamValue, TypeCount } from "./types";
 
@@ -41,14 +43,34 @@ function vendorFromCode(code: string): { name: string; ids: string[] } | undefin
   return undefined;
 }
 
-function vendorFromTemplate(tag: JsonObject): { name: string; ids: string[] } | undefined {
+/** Template fields that usually hold the account, pixel or tag ID a gallery template sends to. */
+const TEMPLATE_ID_KEY = /^vtp_(?:pixel_?id|pixel_?code|partner_?id|tag_?id|advertiser_?id|account_?id|license(?:_?number)?|site_?id|property_?id|conversion_?id|pid|id)$/i;
+
+/**
+ * Gallery templates compile to an opaque `__cvt_…` function. The script URLs a template may inject (its sandbox
+ * permissions, published with the container) name the vendor reliably; its parameters are the fallback.
+ */
+function vendorFromTemplate(tag: JsonObject, permissions: unknown): { name: string; ids: string[] } | undefined {
   const text = JSON.stringify(tag);
+  const paramIds = () => [...new Set(Object.entries(tag).filter(([key, value]) => TEMPLATE_ID_KEY.test(key) && (typeof value === "string" || typeof value === "number") && String(value).length >= 4).map(([, value]) => String(value)))];
   if (typeof tag.vtp_pixelId === "string" && /standardEventName|fbq|facebook|advancedMatching/i.test(text)) return { name: "Meta Pixel", ids: [tag.vtp_pixelId] };
+  const byPermission = vendorFromCode(JSON.stringify(permissions ?? ""));
+  if (byPermission) return { name: byPermission.name, ids: byPermission.ids.length ? byPermission.ids : paramIds() };
   if (/tiktok|pixel_code|ttq/i.test(text)) return { name: "TikTok Pixel", ids: typeof tag.vtp_pixel_code === "string" ? [tag.vtp_pixel_code] : [] };
   if (/clarity/i.test(text)) return { name: "Microsoft Clarity", ids: [] };
   if (/linkedin|partnerId/i.test(text)) return { name: "LinkedIn Insight", ids: typeof tag.vtp_partnerId === "string" ? [tag.vtp_partnerId] : [] };
   if (/hotjar/i.test(text)) return { name: "Hotjar", ids: [] };
-  return vendorFromCode(text);
+  const byCode = vendorFromCode(text);
+  return byCode && { name: byCode.name, ids: byCode.ids.length ? byCode.ids : paramIds() };
+}
+
+/**
+ * Server-side tagging URLs in compiled settings: `server_container_url` / `transport_url` rows of Google tag and
+ * GA4 settings tables (["map","parameter","server_container_url","parameterValue","https://…"]) and direct fields.
+ */
+const SERVER_URL = /(?:server_container_url|transport_url)"\s*,\s*"(?:parameterValue|value)"\s*,\s*"(https?:\/\/[^"]+)"|"vtp_(?:serverContainerUrl|transportUrl|server_container_url|transport_url)"\s*:\s*"(https?:\/\/[^"]+)"/g;
+export function serverUrlsIn(text: string): string[] {
+  return [...new Set([...text.matchAll(SERVER_URL)].map((match) => (match[1] ?? match[2]).replace(/\\\//g, "/").replace(/\/+$/, "")))];
 }
 
 function idLabel(id: string, vendor?: string): string {
@@ -65,16 +87,25 @@ export function parseGtm(source: string, containerId: string, sourceUrl: string)
   const data = parseCompiled(source);
   if (!data) throw new Error("The public container response did not contain a readable configuration.");
   const { macros, tags: rawTags, predicates, rules } = data.resource;
+  const permissions = (data.raw.permissions && typeof data.raw.permissions === "object" && !Array.isArray(data.raw.permissions) ? data.raw.permissions : {}) as Record<string, unknown>;
 
   // ── Variables ───────────────────────────────────────────────────────────
+  // Values that only the hidden Google tag settings read (e.g. a constant "google.co.in") are not workspace variables.
+  const internalTags = rawTags.filter((tag) => isGoogleTagInternal(fnName(tag.function)));
+  const visibleRefs = macroRefs([rawTags.filter((tag) => !internalTags.includes(tag)), predicates, macros]);
+  const internalOnly = new Set([...macroRefs(internalTags)].filter((index) => !visibleRefs.has(index)));
   const eventMacros = new Set<number>();
   const triggersMacros = new Set<number>();
   const variables: GtmVariable[] = [];
   const variableById = new Map<number, GtmVariable>();
+  /** The variable a macro index is shown as (duplicate built-ins point at the first one). */
+  const varId = (index: number) => variableById.get(index)?.id ?? `var${index}`;
   macros.forEach((macro, index) => {
     const fn = fnName(macro.function);
     if (fn === "e") { eventMacros.add(index); return; }
-    if (fn === "v" && macro.vtp_name === "gtm.triggers") triggersMacros.add(index);
+    // gtm.triggers is GTM's own bookkeeping for trigger IDs, compiled in for listener triggers.
+    if (fn === "v" && macro.vtp_name === "gtm.triggers") { triggersMacros.add(index); return; }
+    if (internalOnly.has(index)) return;
     const info = VARIABLE_TYPES[fn] ?? (fn.startsWith("cvt_") ? { name: `Custom Template (${fn})`, icon: "extension" } : { name: humanizeKey(fn), icon: "data_object" });
     const dlvName = asString(macro.vtp_name);
     let name = info.name;
@@ -123,6 +154,9 @@ export function parseGtm(source: string, containerId: string, sourceUrl: string)
       id: `var${index}`, index, fn, name, type: info.name, icon: info.icon, builtIn, value, params: [],
       ...(description ? { description } : {}), usedBy: { tags: [], triggers: [], variables: [] }, unused: false,
     };
+    // Built-in variables are enabled once in the workspace, but the compiler can emit one copy per consumer.
+    const same = builtIn ? variables.find((item) => item.builtIn && item.name === name) : undefined;
+    if (same) { (same.aliases ??= []).push(index); variableById.set(index, same); return; }
     variables.push(variable);
     variableById.set(index, variable);
   });
@@ -134,7 +168,7 @@ export function parseGtm(source: string, containerId: string, sourceUrl: string)
     if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") return String(value);
     if (!Array.isArray(value)) return value == null ? "" : JSON.stringify(value);
     if (value[0] === "macro" && typeof value[1] === "number") {
-      if (!eventMacros.has(value[1])) refs.push(`var${value[1]}`);
+      if (!eventMacros.has(value[1])) refs.push(varId(value[1]));
       return `{{${varLabel(value[1])}}}`;
     }
     if (value[0] === "template") return value.slice(1).map((part) => toText(part, refs)).join("");
@@ -177,7 +211,7 @@ export function parseGtm(source: string, containerId: string, sourceUrl: string)
 
   macros.forEach((macro, index) => {
     const variable = variableById.get(index);
-    if (!variable) return;
+    if (!variable || variable.index !== index) return;
     variable.params = paramsOf(macro, ["javascript"]);
     if (variable.fn === "jsm") variable.value = toText(macro.vtp_javascript, []);
   });
@@ -185,7 +219,8 @@ export function parseGtm(source: string, containerId: string, sourceUrl: string)
   // ── Triggers (one compiled rule = one trigger) ─────────────────────────
   const listenerByUniqueId = new Map<string, JsonObject>();
   for (const tag of rawTags) if (typeof tag.vtp_uniqueTriggerId === "string") listenerByUniqueId.set(tag.vtp_uniqueTriggerId, tag);
-  const isListener = (index: number) => LISTENER_TAGS.has(fnName(rawTags[index]?.function));
+  const isHidden = (fn: string) => LISTENER_TAGS.has(fn) || isGoogleTagInternal(fn);
+  const isListener = (index: number) => isHidden(fnName(rawTags[index]?.function));
 
   const triggers: GtmTrigger[] = rules.map((rule, index) => {
     const clause = (kind: string) => rule.filter((part): part is unknown[] & [string, ...number[]] => Array.isArray(part) && part[0] === kind).flatMap((part) => part.slice(1).filter((item): item is number => typeof item === "number"));
@@ -212,12 +247,12 @@ export function parseGtm(source: string, containerId: string, sourceUrl: string)
         }
         const refs: string[] = [];
         const left = macroIndex !== undefined ? varLabel(macroIndex) : toText(arg0, refs);
-        if (macroIndex !== undefined && !eventMacros.has(macroIndex)) variablesUsed.add(`var${macroIndex}`);
+        if (macroIndex !== undefined && !eventMacros.has(macroIndex)) variablesUsed.add(varId(macroIndex));
         const right = toText(arg1, refs);
         refs.forEach((ref) => variablesUsed.add(ref));
         const [positive, negative] = OPERATORS[code] ?? [code, `not ${code}`];
         const ignoreCase = predicate.ignore_case === true && code === "_re" ? " (ignore case)" : "";
-        conditions.push({ left, ...(macroIndex !== undefined && !eventMacros.has(macroIndex) ? { leftRef: `var${macroIndex}` } : {}), operator: (negate ? negative : positive) + ignoreCase, code, negate, right });
+        conditions.push({ left, ...(macroIndex !== undefined && !eventMacros.has(macroIndex) ? { leftRef: varId(macroIndex) } : {}), operator: (negate ? negative : positive) + ignoreCase, code, negate, right });
       }
     }
     const listener = uniqueTriggerId ? listenerByUniqueId.get(uniqueTriggerId) : undefined;
@@ -266,16 +301,18 @@ export function parseGtm(source: string, containerId: string, sourceUrl: string)
 
   const tags: GtmTag[] = [];
   let listenerCount = 0;
+  let googleTagSettings = 0;
   rawTags.forEach((tag, index) => {
     const rawFn = fnName(tag.function);
     if (LISTENER_TAGS.has(rawFn)) { listenerCount++; return; }
+    if (isGoogleTagInternal(rawFn)) { googleTagSettings++; return; }
     const paused = rawFn === "paused" || tag.paused === true;
     const fn = rawFn === "paused" ? asString(tag.vtp_originalTagType) ?? "unknown" : rawFn;
     const info = tagTypeInfo(fn);
     const firingTriggers = triggers.filter((trigger) => trigger.firesTags.includes(`tag${index}`)).map((trigger) => trigger.id);
     const blockingTriggers = triggers.filter((trigger) => trigger.blocksTags.includes(`tag${index}`)).map((trigger) => trigger.id);
     const html = fn === "html" ? asString(tag.vtp_html) : undefined;
-    const vendor = html ? vendorFromCode(html) : fn === "img" ? vendorFromCode(String(tag.vtp_url ?? "")) : fn.startsWith("cvt_") ? vendorFromTemplate(tag) : undefined;
+    const vendor = html ? vendorFromCode(html) : fn === "img" ? vendorFromCode(String(tag.vtp_url ?? "")) : fn.startsWith("cvt_") ? vendorFromTemplate(tag, permissions[String(tag.function)]) : undefined;
     const refs = [...macroRefs(tag)];
     const ids = new Set<string>([
       ...(JSON.stringify(tag).match(ID_PATTERN) ?? []).map((id) => id.toUpperCase()),
@@ -345,12 +382,31 @@ export function parseGtm(source: string, containerId: string, sourceUrl: string)
         name = `${info.name}${advertiser ? ` — DC-${advertiser}${group ? ` ${group}/${activity ?? ""}` : ""}` : ""}`;
         break;
       }
+      case "baut": {
+        // Microsoft Advertising UET: the base tag carries the UET tag ID; custom-event tags reuse the one already loaded.
+        const uetId = text("tagId");
+        const eventType = text("eventType");
+        if (uetId) { identifiers.push({ label: "UET tag ID", value: uetId }); ids.add(uetId); }
+        if (eventType) identifiers.push({ label: "Event type", value: eventType });
+        summary = uetId ? `Loads Microsoft Advertising UET tag ${uetId}.` : "Sends a custom event to the Microsoft Advertising UET tag already on the page.";
+        name = `Microsoft Ads UET — ${uetId ?? (eventType === "CUSTOM" ? "custom event" : eventType?.toLowerCase().replace(/_/g, " ") ?? "event")}`;
+        break;
+      }
       case "html": case "img": {
         if (vendor) identifiers.push({ label: "Vendor", value: vendor.name });
         const metaEvent = html && vendor?.name === "Meta Pixel" ? /fbq\(\s*["']track(?:Custom)?["']\s*,\s*["']([^"']+)["']/.exec(html)?.[1] : undefined;
-        const hosts = [...new Set([...(html ?? String(tag.vtp_url ?? "")).matchAll(/https?:\/\/([a-z0-9.-]+\.[a-z]{2,})/gi)].map((match) => match[1].toLowerCase()))];
+        // Protocol-relative URLs (//host/path) count too; GTM keeps them as written.
+        const hosts = [...new Set([...(html ?? String(tag.vtp_url ?? "")).matchAll(/(?:https?:)?\/\/([a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,})/gi)].map((match) => match[1].toLowerCase()))];
+        if (!vendor && hosts.length) identifiers.push({ label: hosts.length === 1 ? "Host" : "Hosts", value: hosts.slice(0, 5).join(", ") });
         summary = hosts.length ? `Injects third-party code that talks to ${hosts.slice(0, 3).join(", ")}${hosts.length > 3 ? "…" : ""}.` : "Runs custom code on the page.";
-        name = vendor ? `${info.name} — ${vendor.name}${metaEvent ? ` (${metaEvent})` : ""}` : `${info.name}${firstTrigger ? ` · ${firstTrigger}` : ""}`;
+        name = vendor ? `${info.name} — ${vendor.name}${metaEvent ? ` (${metaEvent})` : ""}` : hosts.length ? `${info.name} — ${hosts[0]}` : `${info.name}${firstTrigger ? ` · ${firstTrigger}` : ""}`;
+        break;
+      }
+      case "dest_ga": case "dest_aw": case "dest_dc": {
+        const destination = [...ids][0];
+        if (destination) identifiers.push({ label: "Destination ID", value: destination });
+        summary = "Destination settings Google compiles in for a Google tag loaded by this container.";
+        name = destination ? `${short} — ${destination}` : short;
         break;
       }
       default:
@@ -379,7 +435,7 @@ export function parseGtm(source: string, containerId: string, sourceUrl: string)
       ...(asNumber(tag.priority) !== undefined ? { priority: asNumber(tag.priority) } : {}),
       firingOption: tag.once_per_load === true ? "Once per page" : tag.once_per_event === true ? "Once per event" : "Unlimited",
       ...(setupTag ? { setupTag } : {}), ...(teardownTag ? { teardownTag } : {}), consent,
-      variablesUsed: refs.filter((ref) => !eventMacros.has(ref)).map((ref) => `var${ref}`),
+      variablesUsed: [...new Set(refs.filter((ref) => !eventMacros.has(ref)).map(varId))],
     });
   });
   uniqueNames(tags, (item) => `#${item.tagId ?? item.index}`);
@@ -388,7 +444,12 @@ export function parseGtm(source: string, containerId: string, sourceUrl: string)
   for (const tag of tags) for (const ref of tag.variablesUsed) variables.find((item) => item.id === ref)?.usedBy.tags.push(tag.id);
   for (const trigger of triggers) for (const ref of trigger.variablesUsed) variables.find((item) => item.id === ref)?.usedBy.triggers.push(trigger.id);
   macros.forEach((macro, index) => {
-    for (const ref of macroRefs(macro)) if (ref !== index) variableById.get(ref)?.usedBy.variables.push(`var${index}`);
+    const user = variableById.get(index);
+    if (!user) return;
+    for (const ref of macroRefs(macro)) {
+      const used = variableById.get(ref);
+      if (used && used !== user && !used.usedBy.variables.includes(user.id)) used.usedBy.variables.push(user.id);
+    }
   });
   for (const variable of variables) variable.unused = !variable.usedBy.tags.length && !variable.usedBy.triggers.length && !variable.usedBy.variables.length;
 
@@ -402,7 +463,7 @@ export function parseGtm(source: string, containerId: string, sourceUrl: string)
     if (tag.paused) group.pausedCount++;
     const relevant = tag.ids.filter((id) => !(tag.group === "Google Ads" && !id.startsWith("AW-")));
     if (!relevant.length) group.tagsWithoutId++;
-    for (const id of relevant) if (!group.ids.some((item) => item.id === id)) group.ids.push({ label: idLabel(id, tag.vendor), id });
+    for (const id of relevant) if (!group.ids.some((item) => item.id === id)) group.ids.push({ label: idLabel(id, tag.vendor ?? tag.group), id });
     groups.set(tag.group, group);
   }
   const destinations = [...groups.values()].sort((a, b) => b.tagCount - a.tagCount);
@@ -419,6 +480,38 @@ export function parseGtm(source: string, containerId: string, sourceUrl: string)
     return [...map.values()].sort((a, b) => b.count - a.count);
   };
 
+  // ── Server-side tagging ─────────────────────────────────────────────────
+  // A tag routes through a tagging server when its own settings, or a settings variable it reads, set the URL.
+  const macroText = (index: number, seen = new Set<number>()): string => {
+    if (seen.has(index) || !macros[index]) return "";
+    seen.add(index);
+    return JSON.stringify(macros[index]) + [...macroRefs(macros[index])].map((ref) => macroText(ref, seen)).join("");
+  };
+  const serverByUrl = new Map<string, string[]>();
+  for (const tag of tags) {
+    const raw = rawTags[tag.index];
+    for (const url of serverUrlsIn(JSON.stringify(raw) + [...macroRefs(raw)].map((ref) => macroText(ref)).join(""))) {
+      serverByUrl.set(url, [...(serverByUrl.get(url) ?? []), tag.id]);
+      if (!tag.identifiers.some((item) => item.value === url)) tag.identifiers.push({ label: "Server container URL", value: url });
+    }
+  }
+  // Google tag settings compiled in from GA4 admin can set it too (no GTM tag carries it then).
+  for (const url of serverUrlsIn(JSON.stringify(internalTags))) if (!serverByUrl.has(url)) serverByUrl.set(url, []);
+  const serverSide = [...serverByUrl].map(([url, tagIds]) => ({ url, tags: tagIds }));
+
+  // ── Google tag settings ────────────────────────────────────────────────
+  // A container that loads a Google tag also carries that tag's admin settings (enhanced measurement, created
+  // events, key events, consent…). Decode them per GA4 destination with the same parser as the GA4 view.
+  const gaDestinations = [...new Set(rawTags.filter((tag) => tag.function === "__dest_ga").map((tag) => asString(tag.vtp_destinationId)?.toUpperCase()).filter((id): id is string => !!id))];
+  const googleTags: Ga4Report[] = internalTags.length ? gaDestinations.flatMap((id) => {
+    try {
+      const report = parseGa4(source, id, sourceUrl);
+      // Only Google tag settings count as "not visualized" here; GTM's own tag types are shown in the Tags view.
+      const unrecognized = report.unrecognized.filter((fn) => isGoogleTagInternal(fnName(fn)));
+      return [{ ...report, otherDestinations: gaDestinations.filter((other) => other !== id), unrecognized }];
+    } catch { return []; }
+  }) : [];
+
   const weightBytes = new TextEncoder().encode(source).length;
   return {
     kind: "gtm",
@@ -434,6 +527,9 @@ export function parseGtm(source: string, containerId: string, sourceUrl: string)
     destinations,
     ids,
     listenerCount,
+    googleTagSettings,
+    googleTags,
+    serverSide,
     stats: {
       active: tags.filter((tag) => !tag.paused).length,
       paused: tags.filter((tag) => tag.paused).length,
