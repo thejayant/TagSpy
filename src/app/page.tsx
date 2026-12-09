@@ -1,26 +1,29 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import type { CSSProperties } from "react";
-import { Icon, ProductGlyph, SiteFooter, SiteHeader } from "@/components/chrome";
+import { BrandGlyph, Icon, ProductGlyph, SiteFooter, SiteHeader } from "@/components/chrome";
+import { brandByName } from "@/lib/brands";
 import { TechMarquee } from "@/components/home/marquee";
 import { Story } from "@/components/home/story";
 import { XrayStage } from "@/components/home/xray";
 import { Omnibox } from "@/components/omnibox";
 import { SeoGuide, StructuredData } from "@/components/seo-guide";
 import { SupportSection } from "@/components/support";
-import { GUIDES, TOOL_ORDER, guideMetadata } from "@/lib/seo";
+import { GUIDES, TOOL_ORDER, guideMetadata, type GuideSlug } from "@/lib/seo";
 
 export const metadata: Metadata = guideMetadata("home");
 
-/** What each tool card leads with. */
-const CARD: Record<string, { glyph: "ga4" | "gtm" | "meta" | "segment" | "site" | "ai"; label: string; fresh?: boolean }> = {
+/** What each tool card leads with. Keyed by every tool slug, so a new tool without a card fails typecheck, not the build. */
+const CARD: Record<Exclude<GuideSlug, "home">, { glyph: "ga4" | "gtm" | "meta" | "segment" | "site" | "ai" | "openai"; label: string; fresh?: boolean }> = {
   ai: { glyph: "ai", label: "Detect AI-built sites", fresh: true },
   site: { glyph: "site", label: "Tech stack, fonts & design" },
   ga4: { glyph: "ga4", label: "Google Analytics 4" },
   gtm: { glyph: "gtm", label: "Google Tag Manager" },
   meta: { glyph: "meta", label: "Facebook / Meta Pixel" },
+  openai: { glyph: "openai", label: "ChatGPT Ads pixel", fresh: true },
   segment: { glyph: "segment", label: "Segment CDP" },
 };
+const OPENAI_BRAND = brandByName("OpenAI");
 
 /**
  * The headline, split into letters on the server so its cascade is pure CSS and starts with the first paint (no wait
@@ -78,10 +81,12 @@ export default function Home() {
           <section className="home-tools" aria-label="Tools">
             {TOOL_ORDER.map((slug) => {
               const guide = GUIDES[slug];
-              const card = CARD[slug];
+              const card = CARD[slug as Exclude<GuideSlug, "home">];
               return (
                 <Link href={guide.path} className="home-tool glass" key={slug}>
-                  {card.glyph === "ai" ? <span className="app-icon g-purple"><Icon name="neurology" fill /></span> : <ProductGlyph kind={card.glyph} size="large" />}
+                  {card.glyph === "ai" ? <span className="app-icon g-purple"><Icon name="neurology" fill /></span>
+                    : card.glyph === "openai" ? (OPENAI_BRAND ? <BrandGlyph brand={OPENAI_BRAND} size="large" /> : <span className="app-icon g-gray"><Icon name="ads_click" fill /></span>)
+                    : <ProductGlyph kind={card.glyph} size="large" />}
                   <span className="home-tool-body">
                     <span className="home-tool-label mono">{card.label}{card.fresh && <em>New</em>}</span>
                     <strong>{guide.name}</strong>
