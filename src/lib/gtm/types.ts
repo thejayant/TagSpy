@@ -1,3 +1,5 @@
+import type { Ga4Report } from "../ga4/types";
+
 export type ParamValue =
   | { kind: "text"; text: string; refs: string[] }
   | { kind: "bool"; value: boolean }
@@ -80,6 +82,8 @@ export interface GtmVariable {
   description?: string;
   usedBy: { tags: string[]; triggers: string[]; variables: string[] };
   unused: boolean;
+  /** Other compiled macro indexes that are copies of this built-in variable. */
+  aliases?: number[];
 }
 
 export interface DestinationGroup {
@@ -112,6 +116,12 @@ export interface GtmContainer {
   destinations: DestinationGroup[];
   ids: string[];
   listenerCount: number;
+  /** Google tag settings (enhanced measurement, event rules, consent helpers) compiled in from G-/AW- tags and left out of `tags`. */
+  googleTagSettings: number;
+  /** Decoded settings of each GA4 Google tag compiled into the container (same shape as the GA4 view). */
+  googleTags: Ga4Report[];
+  /** Server-side tagging URLs (server_container_url / transport_url) and the tags that send through each. */
+  serverSide: { url: string; tags: string[] }[];
   stats: {
     active: number;
     paused: number;

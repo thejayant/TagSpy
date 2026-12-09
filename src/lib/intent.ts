@@ -105,8 +105,8 @@ const siteSuggestion = (tool: Tool, site: { host: string; url: string }): Omit<S
   }
 };
 
-const ID_TOOL: Record<IdKind, Tool> = { GTM: "gtm", GA4: "ga4", GT: "ga4", META: "meta", SEGMENT: "segment" };
-const ID_NOUN: Record<IdKind, string> = { GTM: "Tag Manager container", GA4: "GA4 Measurement ID", GT: "Google tag ID", META: "Meta Pixel ID", SEGMENT: "Segment write key" };
+const ID_TOOL: Record<IdKind, Tool> = { GTM: "gtm", GA4: "ga4", GT: "ga4", AW: "ga4", META: "meta", SEGMENT: "segment" };
+const ID_NOUN: Record<IdKind, string> = { GTM: "Tag Manager container", GA4: "GA4 Measurement ID", GT: "Google tag ID", AW: "Google Ads tag ID", META: "Meta Pixel ID", SEGMENT: "Segment write key" };
 
 function idSuggestions(id: string, kind: IdKind): Omit<Suggestion, "reason">[] {
   const q = encodeURIComponent(id);
@@ -137,6 +137,7 @@ export function understand(raw: string): Understanding | null {
       ...google.gtm.map((id) => ({ id, kind: "GTM" as const })),
       ...google.ga4.map((id) => ({ id, kind: "GA4" as const })),
       ...google.gt.map((id) => ({ id, kind: "GT" as const })),
+      ...google.aw.map((id) => ({ id, kind: "AW" as const })),
       ...findPixelIds(query).map((id) => ({ id, kind: "META" as const })),
       ...findSegmentKeys(query).map((id) => ({ id, kind: "SEGMENT" as const })),
     ];

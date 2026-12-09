@@ -35,7 +35,7 @@ export function CoffeeButton({ size = "md", label = "Buy me a coffee" }: { size?
   );
 }
 
-type Tool = "ga4" | "gtm" | "meta" | "segment" | "site";
+type Tool = "ga4" | "gtm" | "meta" | "segment" | "site" | "openai";
 /** What the visitor just got, in their terms. */
 const VALUE: Record<Tool, string> = {
   ga4: "That GA4 audit took seconds, not an afternoon of clicking through Admin.",
@@ -43,6 +43,7 @@ const VALUE: Record<Tool, string> = {
   meta: "Decoding a pixel's setup usually needs Events Manager access. You didn't need it.",
   segment: "You just mapped a whole customer data stack without a workspace login.",
   site: "Framework, fonts, colours and hosting, read in one go.",
+  openai: "You just audited a ChatGPT Ads pixel without an Ads Manager login.",
 };
 
 /** The end-of-report ask. Rendered after a result, so only people who read to the end see it. */

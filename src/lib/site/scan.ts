@@ -4,6 +4,9 @@ import { safeFetch, safeFetchBytes } from "../url-safety";
 import { detect } from "./detect";
 import { fontSource, isIconFont, parseFontFaces, parseFontFile, pickFontUrl, sortWeights, VENDORS } from "./fonts";
 import { apexDomain, lookupDns, readCertificate } from "./network";
+import { readDetails } from "./details";
+import { pathExtensions, shopifyExtensions, wordpressExtensions, type Extensions } from "./extensions";
+import { readPageTags, readVerifications } from "./page-tags";
 import { COOKIE_HINTS } from "./signatures";
 import { readSourceMap, sourceMapUrl } from "./sourcemap";
 import { extractTokens } from "./tokens";
@@ -186,6 +189,11 @@ export async function scanSite(input: { url?: string; html?: string; baseUrl?: s
       throw error;
     });
     if (!page.response.ok) throw new Error(blockedMessage(page.response, page.body));
+    // Some bot walls answer 200 with a small challenge page; scanning it would describe the wall, not the site.
+    const title = /<title[^>]*>([^<]*)<\/title>/i.exec(page.body)?.[1]?.trim() ?? "";
+    if (page.body.length < 40_000 && /^(?:Client Challenge|Just a moment\.{0,3}|Attention Required!?.*|Access Denied|Pardon Our Interruption|Please Wait\.{0,3}.*Cloudflare.*|DDoS-Guard|Checking your browser.*|Request unsuccessful.*Incapsula.*)$/i.test(title)) {
+      throw new Error(`${new URL(page.finalUrl).hostname} answered with a bot protection challenge page ("${title}") instead of the website. Run a deep scan, or paste the page source from your browser.`);
+    }
     html = page.body;
     finalUrl = page.finalUrl;
     response = page.response;
@@ -277,10 +285,24 @@ export async function scanSite(input: { url?: string; html?: string; baseUrl?: s
   const { techs, files } = detect({ html, urls, js, css, headers, cookies, meta: parsed.meta }, host);
   log(`Identified ${techs.length} technologies`, "ok");
 
-  const wordpress = techs.some((tech) => tech.name === "WordPress") ? {
-    theme: /\/wp-content\/themes\/([\w.-]+)\//.exec(html)?.[1] ?? null,
-    plugins: [...new Set([...html.matchAll(/\/wp-content\/plugins\/([\w.-]+)\//g)].map((match) => match[1]))].slice(0, 40),
-  } : null;
+  // Plugins / apps / modules. Extra reads (the WordPress REST index, theme style.css, robots.txt) stay on the site's own origin.
+  const origin = finalUrl ? new URL(finalUrl).origin : "";
+  const fetchText = async (url: string, bytes: number) => {
+    if (!live || !origin || remaining() < 5000 || new URL(url, origin).origin !== origin) return null;
+    try {
+      const result = await safeFetch(new URL(url, origin).toString(), { headers: { ...HEADERS, Accept: "application/json,text/css,text/plain,*/*", Referer: finalUrl }, signal: limit(Math.min(8000, remaining() - 2000)) }, { redirects: 2, bytes });
+      return { ok: result.response.ok, body: result.body };
+    } catch { return null; }
+  };
+  const has = (name: string) => techs.some((tech) => tech.name === name);
+  const [extensions, robots]: [Extensions | null, { ok: boolean; body: string } | null] = await Promise.all([
+    has("WordPress") ? wordpressExtensions(html, origin, fetchText) : Promise.resolve(has("Shopify") ? shopifyExtensions(html) : has("Drupal") ? pathExtensions(html, "Drupal") : has("Joomla") ? pathExtensions(html, "Joomla") : null),
+    fetchText("/robots.txt", 200_000),
+  ]);
+  if (extensions?.items.length) log(`${extensions.items.length} ${extensions.platform === "Shopify" ? "apps" : extensions.platform === "WordPress" ? "plugins" : "extensions"} found${extensions.items.some((item) => item.via.includes("REST API")) ? " (including the REST API index)" : ""}`, "ok");
+  const wordpress = extensions?.platform === "WordPress" ? { theme: extensions.theme?.slug ?? null, plugins: extensions.items.map((item) => item.slug) } : null;
+  const details = readDetails(html, parsed.meta, finalUrl);
+  if (robots?.ok && !/^\s*</.test(robots.body)) details.sitemaps = [...new Set([...robots.body.matchAll(/^\s*sitemap:\s*(\S+)/gim)].map((match) => match[1]))].slice(0, 6);
   const shopifyTheme = /Shopify\.theme\s*=\s*\{[^}]*"name"\s*:\s*"([^"]+)"/.exec(html)?.[1];
   if (shopifyTheme) { const shopify = techs.find((tech) => tech.name === "Shopify"); if (shopify) shopify.evidence.push({ where: "theme", match: shopifyTheme }); }
 
@@ -361,7 +383,7 @@ export async function scanSite(input: { url?: string; html?: string; baseUrl?: s
   const allJs = js.map((file) => file.text);
   const shaders = allJs.reduce((sum, text) => sum + (text.match(GLSL) ?? []).length, 0);
   const trackingIds = [...new Set(idsFromSource(html).map((item) => item.id))];
-  const page: PageMeta = { ...parsed.page, trackingIds };
+  const page: PageMeta = { ...parsed.page, trackingIds, tags: readPageTags(html, finalUrl), verifications: readVerifications(parsed.meta) };
   const experience = experienceSignals(techs, allCss, allJs, html, tokens.fluidType.length > 0, shaders);
   const totals = {
     html: html.length, js: jsBytes, css: css.reduce((sum, file) => sum + file.text.length, 0),
@@ -370,7 +392,7 @@ export async function scanSite(input: { url?: string; html?: string; baseUrl?: s
 
   const report: SiteReport = {
     url: input.url ?? finalUrl, finalUrl, host, fetchedAt: new Date().toISOString(), durationMs: 0, source: input.html && !input.baseUrl ? "html" : "url",
-    recipe: "", techs, wordpress, experience, shaders, fonts, tokens, infra, dns, assets, sourceMaps, totals, page, insights: [], limits: [],
+    recipe: "", techs, wordpress, extensions, details, experience, shaders, fonts, tokens, infra, dns, assets, sourceMaps, totals, page, insights: [], limits: [],
   };
   report.recipe = recipe(report);
   report.insights = insights(report);

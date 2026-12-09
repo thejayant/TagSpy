@@ -6,7 +6,7 @@ import type { Metadata } from "next";
  * sitemap never drift apart.
  */
 
-export type GuideSlug = "home" | "ga4" | "gtm" | "meta" | "segment" | "site" | "ai";
+export type GuideSlug = "home" | "ga4" | "gtm" | "meta" | "segment" | "site" | "ai" | "openai";
 
 export interface Guide {
   slug: GuideSlug;
@@ -130,6 +130,30 @@ export const GUIDES: Record<GuideSlug, Guide> = {
       { q: "Do I need access to Events Manager?", a: `No. The configuration is public: Meta serves it to every visitor's browser. ${INPUT_NOTE}` },
     ],
   },
+  openai: {
+    slug: "openai", path: "/openai", name: "OpenAI Pixel Checker", tagline: "Inspect any ChatGPT Ads pixel", icon: "ads_click",
+    title: "OpenAI Pixel Checker: Inspect Any Website's ChatGPT Ads Pixel",
+    description: "Free OpenAI pixel checker. Enter a website or pixel ID to see its ChatGPT Ads measurement pixel: whether it is live, automatic advanced matching, consent handling, debug mode and every conversion event it sends.",
+    keywords: ["OpenAI pixel checker", "ChatGPT Ads pixel", "oaiq pixel", "ChatGPT ads conversion tracking checker", "OpenAI ads pixel inspector"],
+    heading: "Inspect any OpenAI (ChatGPT Ads) pixel",
+    lede: "Advertisers on ChatGPT measure conversions with OpenAI's pixel (oaiq). Its public config says whether automatic advanced matching is on, and the page code shows how it is installed: consent handling, debug mode, hashed user fields and the events it sends. The OpenAI pixel checker reads both.",
+    features: [
+      { icon: "cloud_done", title: "Live check", text: "Whether OpenAI serves a config for the pixel ID, so it is set up and active." },
+      { icon: "person_search", title: "Advanced matching", text: "Whether the SDK hashes emails, phone numbers and names it finds on the page by itself." },
+      { icon: "flag", title: "Conversion events", text: "Every oaiq(\"measure\") call and image tag, in the page and in its Google Tag Manager containers." },
+      { icon: "shield", title: "Consent & debug", text: "Whether measurement waits for consent, and whether debug logging is left on in production." },
+    ],
+    steps: [
+      { title: "Enter a site or a pixel ID", text: "Type any website, a GTM container or an OpenAI pixel ID." },
+      { title: "We read the pixel", text: "TagSpy finds the oaiq install and downloads the pixel's public config from OpenAI." },
+      { title: "Review the setup", text: "Matching, consent, debug and events, with what to fix." },
+    ],
+    faq: [
+      { q: "How do I check if a website uses the ChatGPT Ads pixel?", a: "Enter the website. TagSpy looks for OpenAI's oaiq snippet and image tags in the page and in its Google Tag Manager containers." },
+      { q: "Can I see conversions sent with OpenAI's Conversions API?", a: "No. Server-to-server events never reach the browser, so no outside tool can see them." },
+      { q: "Do I need ChatGPT Ads Manager access?", a: `No. The pixel config and the page code are public: every visitor's browser downloads them. ${INPUT_NOTE}` },
+    ],
+  },
   segment: {
     slug: "segment", path: "/segment", name: "Segment Inspector", tagline: "Map any Segment stack", icon: "hub",
     title: "Segment Inspector: See Every Destination a Website Sends Data To",
@@ -190,7 +214,7 @@ export const GUIDES: Record<GuideSlug, Guide> = {
 };
 
 /** The tools in the order they're offered around the site. */
-export const TOOL_ORDER: GuideSlug[] = ["ai", "site", "ga4", "gtm", "meta", "segment"];
+export const TOOL_ORDER: GuideSlug[] = ["ai", "site", "ga4", "gtm", "meta", "openai", "segment"];
 
 /** Page metadata from a guide: absolute title, canonical URL without query strings, social cards. */
 export function guideMetadata(slug: GuideSlug): Metadata {

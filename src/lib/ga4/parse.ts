@@ -1,5 +1,5 @@
 import { asBool, asNumber, asString, decode, decodeList, isObject, parseCompiled, stringList, type JsonObject } from "../compiled";
-import type { EventCondition, EventRule, Ga4Report, ParamOperation, Toggle } from "./types";
+import type { EventCondition, EventRule, Ga4Report, GoogleAdsSettings, ParamOperation, Toggle } from "./types";
 
 const OPERATORS: Record<string, string> = {
   eq: "equals", cn: "contains", sw: "starts with", ew: "ends with", re: "matches regex",
@@ -32,6 +32,7 @@ const HANDLED = new Set([
   "__ccd_ga_regscope", "__ccd_add_ecs", "__ccd_conversion_marking", "__ccd_add_1p_data", "__ccd_auto_redact",
   "__ccd_ga_ads_link", "__dest_ga", "__dest_aw", "__dest_dc", "__gct", "__zone", "__set_product_settings", "__rep",
   "__ogt_ads_datatos", "__ccd_ads_first", "__ccd_ads_last", "__ccd_enable_cm", "__ccd_pre_auto_pii", "__ogt_cookie_settings",
+  "__ccd_ads_conv_marking", "__dest_mc", "__ccd_mc_first", "__ccd_mc_last",
   ...EM_ITEMS.map(([fn]) => fn),
 ]);
 
@@ -110,6 +111,58 @@ function parseEventRule(tag: JsonObject, fallbackOrder: number): EventRule {
     sourceEvent: sourceConditions.find((item) => item.parameter === "event_name")?.value,
     conditions: [...sourceConditions, ...extra],
     operations: parseOperations(decoded.event_param_ops),
+  };
+}
+
+/**
+ * Google's compiled boolean expressions (Ads URL-based conversions, data rules), as text. Observed codes:
+ * 1 = any of (the http:// and https:// variants of one URL), 2 = all of, 5 = equals, 6 = starts with, 8 = contains.
+ * Unknown codes are shown as-is rather than guessed.
+ */
+const EXPRESSION_OPS: Record<number, string> = { 5: "equals", 6: "starts with", 8: "contains" };
+export function describeExpression(node: unknown): string {
+  if (!isObject(node)) return "";
+  if (isObject(node.booleanExpressionValue)) return describeExpression(node.booleanExpressionValue);
+  if (isObject(node.contextValue)) {
+    const parts = Array.isArray(node.contextValue.keyParts) ? node.contextValue.keyParts.map(String) : [];
+    const key = parts[parts.length - 1] ?? "value";
+    return key === "eventName" ? "event" : key === "page_location" ? "page URL" : key;
+  }
+  if (typeof node.stringValue === "string") return `"${node.stringValue}"`;
+  const type = asNumber(node.type);
+  const args = Array.isArray(node.args) ? node.args : [];
+  if (type === 1 || type === 2) {
+    const parts = args.map(describeExpression).filter(Boolean);
+    // Google Ads writes each URL condition twice, for http:// and https://; show one "http(s)://" condition.
+    const variants = parts.map((part) => /^(.+?) (equals|starts with|contains) "https?:\/\/(.*)"$/.exec(part));
+    if (type === 1 && parts.length === 2 && variants.every(Boolean) && variants[0]![1] === variants[1]![1] && variants[0]![2] === variants[1]![2] && variants[0]![3] === variants[1]![3]) {
+      return `${variants[0]![1]} ${variants[0]![2]} "http(s)://${variants[0]![3]}"`;
+    }
+    const joined = parts.join(type === 1 ? " or " : " and ");
+    return parts.length > 1 && type === 1 ? `(${joined})` : joined;
+  }
+  // Comparisons list the field and the value in either order; show the field first.
+  const [left, right] = args;
+  const fieldFirst = isObject(left) && isObject(left.contextValue) ? [left, right] : [right, left];
+  const op = type !== undefined ? EXPRESSION_OPS[type] ?? `[op ${type}]` : "?";
+  return `${describeExpression(fieldFirst[0])} ${op} ${describeExpression(fieldFirst[1])}`;
+}
+
+function parseGoogleAds(tags: JsonObject[]): GoogleAdsSettings | null {
+  const accounts = [...new Set(tags.flatMap((tag) => [tag.function === "__dest_aw" ? asString(tag.vtp_destinationId) : undefined, asString(tag.vtp_instanceDestinationId)])
+    .filter((id): id is string => !!id && /^AW-/i.test(id)).map((id) => id.toUpperCase()))];
+  if (!accounts.length) return null;
+  const conversionRules = tags.filter((tag) => tag.function === "__ccd_ads_conv_marking").flatMap((tag) => decodeList(tag.vtp_conversionRules))
+    .filter(isObject).flatMap((rule) => { try { return typeof rule.matchingRules === "string" ? [describeExpression(JSON.parse(rule.matchingRules))] : []; } catch { return []; } })
+    .filter(Boolean);
+  const pii = tags.find((tag) => tag.function === "__ogt_1p_data_v2");
+  const fields = pii ? ([["vtp_autoEmailEnabled", "email"], ["vtp_autoPhoneEnabled", "phone"], ["vtp_autoAddressEnabled", "address"]] as const).filter(([key]) => pii[key] === true).map(([, label]) => label) : [];
+  return {
+    accounts,
+    conversionRules: [...new Set(conversionRules)],
+    enhancedConversions: pii ? { enabled: pii.vtp_isEnabled === true, automatic: pii.vtp_isAutoEnabled === true, fields } : null,
+    linkedProperties: [...new Set(tags.filter((tag) => tag.function === "__ccd_ga_ads_link").map((tag) => asString(tag.vtp_instanceDestinationId)?.toUpperCase()).filter((id): id is string => !!id))],
+    merchantCenter: [...new Set(tags.filter((tag) => tag.function === "__dest_mc").map((tag) => asString(tag.vtp_destinationId)?.toUpperCase()).filter((id): id is string => !!id))],
   };
 }
 
@@ -220,7 +273,7 @@ export function parseGa4(source: string, requestedId: string, sourceUrl: string)
     if (tag.function === "__zone") for (const child of decodeList(tag.vtp_childContainers)) {
       if (isObject(child) && typeof child.publicId === "string") connected.set(child.publicId.toUpperCase(), productFor(child.publicId.toUpperCase()));
     }
-    if (["__dest_aw", "__dest_dc", "__dest_ga"].includes(String(tag.function))) {
+    if (["__dest_aw", "__dest_dc", "__dest_ga", "__dest_mc"].includes(String(tag.function))) {
       const id = asString(tag.vtp_destinationId)?.toUpperCase();
       if (id && id !== measurementId) connected.set(id, productFor(id));
     }
@@ -296,6 +349,7 @@ export function parseGa4(source: string, requestedId: string, sourceUrl: string)
       acceptsAutomatic: add1p.some((tag) => asBool(tag.vtp_acceptAutomatic) === true),
     } : null,
     tagSignals,
+    googleAds: parseGoogleAds(tags),
     unrecognized: [...new Set(tags.map((tag) => String(tag.function)).filter((fn) => !HANDLED.has(fn)))],
   };
 }

@@ -32,6 +32,19 @@ export interface EventRule {
   operations: ParamOperation[];
 }
 
+export interface GoogleAdsSettings {
+  /** AW- conversion IDs (Google Ads accounts) this tag sends to. */
+  accounts: string[];
+  /** URL-based conversions set in Google Ads ("page view where the URL starts with …"), as readable conditions. */
+  conversionRules: string[];
+  /** Enhanced conversions: user-provided data the tag collects for Ads matching. */
+  enhancedConversions: { enabled: boolean; automatic: boolean; fields: string[] } | null;
+  /** GA4 properties linked to these Google Ads accounts (Ads link signals). */
+  linkedProperties: string[];
+  /** Merchant Center accounts (MC-) receiving data from this tag. */
+  merchantCenter: string[];
+}
+
 export interface Ga4Report {
   kind: "ga4";
   requestedId: string;
@@ -70,6 +83,8 @@ export interface Ga4Report {
   userDataCollection: { autoDetected: boolean; stitching: boolean; acceptsAutomatic: boolean } | null;
 
   tagSignals: { key: string; label: string; description: string; icon: string }[];
+  /** Google Ads settings carried by the same Google tag (present for AW- tags and tags linked to Google Ads). */
+  googleAds?: GoogleAdsSettings | null;
   /** Compiled functions present in the response that this parser has no dedicated view for. */
   unrecognized: string[];
 }

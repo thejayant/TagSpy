@@ -25,10 +25,25 @@ export const TAG_TYPES: Record<string, { name: string; short?: string; group: st
   opt: { name: "Google Optimize", group: "Google Optimize", icon: "google" },
   gcs: { name: "Google Consent Signals", group: "Google", icon: "google" },
   zone: { name: "Zone", group: "Google", icon: "google" },
+  dest_ga: { name: "Google Analytics Destination", group: "Google Analytics", icon: "ga" },
+  dest_aw: { name: "Google Ads Destination", group: "Google Ads", icon: "ads" },
+  dest_dc: { name: "Floodlight Destination", group: "Floodlight", icon: "ads" },
+  rep: { name: "Register Event Processor", group: "Google", icon: "google" },
+  ecl: { name: "Click Listener", group: "Google", icon: "google" },
 };
 
 /** Auto-event listener templates that GTM compiles in for triggers; not user-created tags. */
 export const LISTENER_TAGS = new Set(["lcl", "cl", "fsl", "hl", "sdl", "evl", "ytl", "tl", "jel", "ehl", "fil", "fcl", "fsl", "pvl"]);
+
+/**
+ * Settings Google bundles into gtm.js from the Google tags (G-/AW-) the container loads: enhanced
+ * measurement, event create/modify rules, consent and data-redaction helpers. They are configured in
+ * GA4 / Google Ads and the Google tag screen, not in Tag Manager, so they are not workspace tags.
+ */
+/** Helpers Google compiles into a published container (Google tag destinations, event processors, zones, listeners). Shown, but not importable. */
+export const COMPILED_HELPER_TAGS = new Set(["dest_ga", "dest_aw", "dest_dc", "rep", "zone", "ecl"]);
+
+export const isGoogleTagInternal = (fn: string) => /^(?:ogt|ccd)_/.test(fn) || fn === "set_product_settings" || fn === "gct";
 
 export const LISTENER_TRIGGER: Record<string, string> = {
   lcl: "Just Links", cl: "All Elements", fsl: "Form Submission", hl: "History Change", sdl: "Scroll Depth",
@@ -120,6 +135,25 @@ export const BUILT_IN_DLV: Record<string, { name: string; exportType: string }> 
 
 /** Vendors recognized inside Custom HTML / image tags by the domains or globals they reference. */
 export const VENDORS: Array<{ name: string; pattern: RegExp; idPattern?: RegExp }> = [
+  // OpenAI (ChatGPT Ads) pixel: developers.openai.com/ads/measurement-pixel. The pixel ID format is not documented.
+  { name: "OpenAI Ads Pixel", pattern: /bzrcdn\.openai\.com|bzr\.openai\.com\/v1\/sdk|\boaiq\(/i, idPattern: /oaiq\(\s*["']init["']\s*,\s*\{[^}]*?pixelId\s*:\s*["']([^"']+)["']|bzr\.openai\.com\/v1\/sdk\/events\?(?:[^"'\s]*&(?:amp;)?)?pid=([^&"'\s]+)/gi },
+  { name: "Google Ad Manager", pattern: /securepubads\.g\.doubleclick\.net|googletag\.defineSlot|googletag\.pubads\(/i, idPattern: /defineSlot\(\s*["']\/(\d{3,})\//gi },
+  { name: "Floodlight (Campaign Manager 360 / DV360)", pattern: /ad\.doubleclick\.net\/activity|fls\.doubleclick\.net|\bDC-\d{6,}/i, idPattern: /\b(DC-\d{6,})\b|activityi?;src=(\d{6,})/gi },
+  { name: "Amazon Ads", pattern: /c\.amazon-adsystem\.com\/aat\/amzn\.js|s\.amazon-adsystem\.com\/iu3|\bamzn\(\s*["'](?:addtag|trackEvent)/i, idPattern: /amzn\(\s*["']addtag["']\s*,\s*["']([a-z0-9-]{8,})["']/gi },
+  { name: "Amazon Publisher Services", pattern: /c\.amazon-adsystem\.com\/aax2\/apstag\.js|\bapstag\.init\(/i, idPattern: /pubID\s*:\s*["']([a-z0-9-]+)["']/gi },
+  { name: "LiveChat", pattern: /cdn\.livechatinc\.com|__lc\.license/i, idPattern: /__lc\.license\s*=\s*(\d+)/gi },
+  { name: "The Trade Desk", pattern: /js\.adsrvr\.org|insight\.adsrvr\.org|\bttd_dom_ready\(/i, idPattern: /adv\s*:\s*["']([a-z0-9]{6,})["']/gi },
+  { name: "Yahoo DSP", pattern: /s\.yimg\.com\/wi\/ytc\.js|sp\.analytics\.yahoo\.com/i, idPattern: /pixelId\s*:\s*["'](\d+)["']/gi },
+  { name: "CallRail", pattern: /cdn\.callrail\.com/i, idPattern: /cdn\.callrail\.com\/companies\/(\d+)/gi },
+  { name: "Tidio", pattern: /code\.tidio\.co/i },
+  { name: "Olark", pattern: /static\.olark\.com|olark\.identify\(/i, idPattern: /olark\.identify\(\s*["']([\d-]+)["']/gi },
+  { name: "Awin", pattern: /dwin1\.com|awin1\.com/i, idPattern: /dwin1\.com\/(\d+)\.js/gi },
+  { name: "Tealium iQ", pattern: /tags\.tiqcdn\.com\/utag\//i, idPattern: /tags\.tiqcdn\.com\/utag\/([\w-]+\/[\w-]+)\//gi },
+  { name: "Adobe Experience Platform Tags", pattern: /assets\.adobedtm\.com/i },
+  { name: "Piwik PRO Tag Manager", pattern: /\.containers\.piwik\.pro/i, idPattern: /containers\.piwik\.pro\/([0-9a-f-]{36})/gi },
+  { name: "Matomo Tag Manager", pattern: /\b_mtm\.push\(|\/container_[A-Za-z0-9]{6,}\.js/i, idPattern: /container_([A-Za-z0-9]{6,})\.js/gi },
+  { name: "Ensighten", pattern: /nexus\.ensighten\.com/i, idPattern: /nexus\.ensighten\.com\/([\w-]+\/[\w-]+)\//gi },
+  { name: "Commanders Act", pattern: /cdn\.tagcommander\.com/i, idPattern: /cdn\.tagcommander\.com\/(\d+)\//gi },
   { name: "Meta Pixel", pattern: /connect\.facebook\.net|facebook\.com\/tr|\bfbq\(/i, idPattern: /fbq\(\s*["']init["']\s*,\s*["'](\d{6,})["']|facebook\.com\/tr\?id=(\d{6,})/gi },
   { name: "Microsoft Clarity", pattern: /clarity\.ms|["']clarity["']/i },
   { name: "Hotjar", pattern: /static\.hotjar\.com|hotjar/i, idPattern: /hjid\s*:\s*(\d+)/gi },

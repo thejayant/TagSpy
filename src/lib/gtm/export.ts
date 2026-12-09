@@ -1,5 +1,5 @@
 import { asString, parseCompiled, type JsonObject } from "../compiled";
-import { BUILT_IN_DLV } from "./catalog";
+import { BUILT_IN_DLV, COMPILED_HELPER_TAGS } from "./catalog";
 import type { GtmContainer } from "./types";
 
 /** GTM parameter shape used by the official container export/import format. */
@@ -39,7 +39,7 @@ export function exportContainer(source: string, container: GtmContainer): Export
   const variableName = (index: number): string => {
     const macro = macros[index];
     if (asString(macro?.function) === "__e") return "Event";
-    const variable = container.variables.find((item) => item.index === index);
+    const variable = container.variables.find((item) => item.index === index || item.aliases?.includes(index));
     if (!variable) return `Variable ${index}`;
     return RENAMED_BUILT_INS[variable.fn] ?? variable.name;
   };
@@ -139,23 +139,28 @@ export function exportContainer(source: string, container: GtmContainer): Export
   // Tags
   const triggerIds = new Map(container.triggers.map((item) => [item.id, String(item.index + 1)]));
   const tag: unknown[] = [];
-  for (const item of container.tags) {
-    if (item.fn.startsWith("cvt_")) { skipped.push({ name: item.name, reason: "Custom template code is not included in the public container." }); continue; }
+  const skipReason = (item: GtmContainer["tags"][number]) =>
+    item.fn.startsWith("cvt_") ? "Custom template code is not included in the public container."
+    : COMPILED_HELPER_TAGS.has(item.fn) ? "Google adds this helper when the container is published; it is not a tag type Tag Manager can import."
+    : item.paused ? "Paused tag: Google publishes only its type, not its settings, so it would import empty."
+    : null;
+  const exported = container.tags.filter((item) => !skipReason(item));
+  for (const item of container.tags) { const reason = skipReason(item); if (reason) skipped.push({ name: item.name, reason }); }
+  for (const item of exported) {
     const raw = rawTags[item.index];
     const sequence = (ref?: { tag: string; stopOnFailure: boolean }) => {
-      const target = ref ? container.tags.find((entry) => entry.id === ref.tag) : undefined;
+      const target = ref ? exported.find((entry) => entry.id === ref.tag) : undefined;
       return target ? [{ tagName: target.name, stopOnSetupFailure: ref!.stopOnFailure }] : undefined;
     };
     const setupTag = sequence(item.setupTag);
     const teardownTag = sequence(item.teardownTag);
     tag.push({
       accountId: "0", containerId: "0", tagId: String(item.tagId ?? item.index + 1), name: item.name, type: item.fn,
-      parameter: item.paused ? [] : vtpParams(raw, ["originalTagType"]),
+      parameter: vtpParams(raw, ["originalTagType"]),
       fingerprint: "0",
       firingTriggerId: item.firingTriggers.map((id) => triggerIds.get(id)).filter(Boolean),
       ...(item.blockingTriggers.length ? { blockingTriggerId: item.blockingTriggers.map((id) => triggerIds.get(id)).filter(Boolean) } : {}),
       tagFiringOption: item.firingOption === "Once per page" ? "ONCE_PER_LOAD" : item.firingOption === "Once per event" ? "ONCE_PER_EVENT" : "UNLIMITED",
-      ...(item.paused ? { paused: true } : {}),
       ...(typeof item.priority === "number" && item.priority !== 0 ? { priority: { type: "INTEGER", value: String(item.priority) } } : {}),
       ...(setupTag ? { setupTag } : {}),
       ...(teardownTag ? { teardownTag } : {}),
@@ -179,7 +184,7 @@ export function exportContainer(source: string, container: GtmContainer): Export
         containerId: "0",
         containerVersionId: "0",
         name: `Reconstructed from public ${container.id} v${container.version ?? "?"}`,
-        description: `Rebuilt from the public published container on ${exportTime} UTC. Names are descriptive reconstructions; paused tags carry no parameters because GTM does not publish them.`,
+        description: `Rebuilt from the public published container on ${exportTime} UTC. Names are descriptive reconstructions.${skipped.length ? ` Left out: ${skipped.map((item) => item.name).join("; ")}. Paused tags, Google's compiled helpers and custom templates cannot be rebuilt from the public container.` : ""}`,
         container: {
           path: "accounts/0/containers/0", accountId: "0", containerId: "0", name: container.id, publicId: container.id,
           usageContext: ["WEB"], fingerprint: "0", tagManagerUrl: "",
