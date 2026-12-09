@@ -8,7 +8,7 @@ export interface FoundId {
   via: string;
 }
 
-type Log = (text: string) => void;
+type Log = (text: string, level?: "info" | "ok" | "warn") => void;
 
 const PAGE_BYTES = 3_000_000;
 const SCRIPT_BYTES = 1_500_000;
@@ -54,7 +54,17 @@ export async function discoverIds(url: string, log: Log, want?: FoundId["kind"])
 
   log(`GET ${url}`);
   const page = await safeFetch(url, { headers: HEADERS, signal: AbortSignal.timeout(15_000) }, { redirects: 5, bytes: PAGE_BYTES });
-  if (!page.response.ok) throw new Error(blockedMessage(page.response, page.body));
+  if (!page.response.ok) {
+    // Bot protection (Cloudflare, Akamai, …) usually blocks data-center IPs like ours outright. Tag IDs rarely change,
+    // so a public archived copy of the page is a good stand-in. Nothing found there means the original error stands.
+    const message = blockedMessage(page.response, page.body);
+    log(`The website refused the request (HTTP ${page.response.status}); trying its latest public archived copy`, "warn");
+    const archived = await fetchArchived(url, log);
+    if (archived) add(archived.body, `archived copy from ${archived.date}`);
+    if (!found.size) throw new Error(archived ? `${message} Its latest archived copy (${archived.date}) has no tag IDs either.` : message);
+    log(`Using the archived copy from ${archived!.date}: the live site may have changed since`, "warn");
+    return [...found.values()];
+  }
   const finalUrl = page.finalUrl;
   if (finalUrl !== url) log(`Redirected to ${finalUrl}`);
   log(`Read ${Math.round(page.body.length / 1024)} KB of HTML`);
@@ -79,6 +89,26 @@ export async function discoverIds(url: string, log: Log, want?: FoundId["kind"])
     }
   }
   return [...found.values()];
+}
+
+const ARCHIVE_HOST = "https://web.archive.org";
+
+/**
+ * The Internet Archive's latest snapshot of a page, unmodified (`id_` serves the original HTML without the archive's
+ * toolbar or rewritten URLs). `2` as the timestamp means "closest to now", and the archive redirects to the snapshot.
+ */
+export async function fetchArchived(url: string, log: Log): Promise<{ body: string; date: string } | null> {
+  try {
+    const result = await safeFetch(`${ARCHIVE_HOST}/web/2id_/${url}`, { headers: HEADERS, signal: AbortSignal.timeout(20_000) }, { redirects: 6, bytes: PAGE_BYTES });
+    if (!result.response.ok) { log(`No archived copy is available (HTTP ${result.response.status})`); return null; }
+    const stamp = result.finalUrl.match(/\/web\/(\d{4})(\d{2})(\d{2})\d*id_\//);
+    const date = stamp ? `${stamp[1]}-${stamp[2]}-${stamp[3]}` : "an unknown date";
+    log(`Read ${Math.round(result.body.length / 1024)} KB of archived HTML (${date})`);
+    return { body: result.body, date };
+  } catch (error) {
+    log(`Could not read an archived copy: ${error instanceof Error ? error.message : "unknown error"}`);
+    return null;
+  }
 }
 
 /** IDs referenced in page source the user copied from their own browser (for sites that block automated reads). */

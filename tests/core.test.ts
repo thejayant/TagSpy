@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { decode, extractDataJson } from "@/lib/compiled";
 import { contentHash, diffGa4, diffGtm } from "@/lib/diff";
 import { envNumber, envString } from "@/lib/env";
@@ -87,6 +87,34 @@ describe("pasted page source", () => {
       { id: "G-ABCDEF1234", kind: "GA4", via: "pasted page source" },
     ]);
     expect(idsFromSource("<html></html>")).toEqual([]);
+  });
+});
+
+describe("blocked websites", () => {
+  afterEach(() => { vi.unstubAllGlobals(); delete process.env.SCANNER_ALLOW_PRIVATE_HOSTS; });
+
+  const challenge = () => new Response("<title>Just a moment...</title>", { status: 403, headers: { server: "cloudflare", "cf-mitigated": "challenge" } });
+
+  it("falls back to the latest archived copy when bot protection blocks the page", async () => {
+    process.env.SCANNER_ALLOW_PRIVATE_HOSTS = "true"; // no DNS lookups in tests
+    const snapshot = "https://web.archive.org/web/20260506135503id_/https://shop.example/";
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url === "https://shop.example/") return challenge();
+      if (url === "https://web.archive.org/web/2id_/https://shop.example/") return new Response(null, { status: 302, headers: { location: snapshot } });
+      if (url === snapshot) return new Response(`<script>(function(w,i,g){})(window,'GTM-T28SJ9B3','google_tags_first_party');</script>`);
+      throw new Error(`unexpected ${url}`);
+    }));
+    const { discoverIds } = await import("@/lib/discover");
+    const logs: string[] = [];
+    expect(await discoverIds("https://shop.example/", (text) => logs.push(text))).toEqual([{ id: "GTM-T28SJ9B3", kind: "GTM", via: "archived copy from 2026-05-06" }]);
+    expect(logs.some((line) => line.includes("live site may have changed"))).toBe(true);
+  });
+
+  it("keeps the bot-protection explanation when no archived copy helps", async () => {
+    process.env.SCANNER_ALLOW_PRIVATE_HOSTS = "true";
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => (url.startsWith("https://web.archive.org") ? new Response("", { status: 404 }) : challenge())));
+    const { discoverIds } = await import("@/lib/discover");
+    await expect(discoverIds("https://shop.example/", () => {})).rejects.toThrow(/Cloudflare bot protection/);
   });
 });
 
